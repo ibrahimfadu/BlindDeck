@@ -10,6 +10,7 @@ import {
   Settings,
   EyeOff,
   LogOut,
+  Shield,
 } from "lucide-react";
 
 const NAV_ITEMS = [
@@ -20,7 +21,13 @@ const NAV_ITEMS = [
   { href: "/settings", label: "Settings", icon: Settings },
 ];
 
-export function Navbar({ username }: { username: string | null }) {
+export function Navbar({
+  username,
+  isAdmin = false,
+}: {
+  username: string | null;
+  isAdmin?: boolean;
+}) {
   const pathname = usePathname();
   const router = useRouter();
 
@@ -70,6 +77,24 @@ export function Navbar({ username }: { username: string | null }) {
               </Link>
             );
           })}
+          {isAdmin && (
+            <Link
+              href="/admin"
+              className={`flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition sm:px-3 sm:text-[13px] ${
+                pathname.startsWith("/admin")
+                  ? "bg-elevated text-ink ring-1 ring-line"
+                  : "text-ink-muted hover:bg-surface hover:text-ink"
+              }`}
+              title="Admin users panel"
+            >
+              <Shield
+                className={`h-3.5 w-3.5 ${
+                  pathname.startsWith("/admin") ? "text-amber-400" : ""
+                }`}
+              />
+              <span className="hidden sm:inline">Admin</span>
+            </Link>
+          )}
         </nav>
 
         {username && (

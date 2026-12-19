@@ -146,3 +146,59 @@ export async function requireApiUser(): Promise<
 export function normalizeAppUsername(raw: string): string {
   return raw.trim().toLowerCase();
 }
+
+/**
+ * Determines whether a signed-in user has access to `/admin`.
+ * - If ADMIN_USERNAME is set (comma-separated allowed), strictly matches that list.
+ * - Otherwise defaults to the first registered user in the database so it works immediately.
+ */
+export async function isAdminUser(user: SessionUser | null): Promise<{
+  allowed: boolean;
+  source: "env" | "first_user";
+}> {
+  if (!user) return { allowed: false, source: "first_user" };
+
+  const configured = (process.env.ADMIN_USERNAME ?? "")
+    .split(",")
+    .map((u) => normalizeAppUsername(u))
+    .filter(Boolean);
+
+  if (configured.length > 0) {
+    return {
+      allowed: configured.includes(normalizeAppUsername(user.username)),
+      source: "env",
+    };
+  }
+
+  const firstUser = await prisma.user.findFirst({
+    orderBy: { createdAt: "asc" },
+    select: { id: true },
+  });
+
+  return {
+    allowed: Boolean(firstUser && firstUser.id === user.id),
+    source: "first_user",
+  };
+}
+
+export async function requireAdminApiUser(): Promise<
+  | { user: SessionUser; source: "env" | "first_user"; errorResponse: null }
+  | { user: null; source: null; errorResponse: NextResponse }
+> {
+  const auth = await requireApiUser();
+  if (auth.errorResponse) {
+    return { user: null, source: null, errorResponse: auth.errorResponse };
+  }
+  const check = await isAdminUser(auth.user);
+  if (!check.allowed) {
+    return {
+      user: null,
+      source: null,
+      errorResponse: NextResponse.json(
+        { error: "Admin access required." },
+        { status: 403 }
+      ),
+    };
+  }
+  return { user: auth.user, source: check.source, errorResponse: null };
+}

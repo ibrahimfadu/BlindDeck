@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
-const PROTECTED_PAGES = ["/", "/weekly", "/history", "/pool", "/settings"];
+const PROTECTED_PAGES = ["/", "/weekly", "/history", "/pool", "/settings", "/admin"];
 
 export function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
@@ -21,5 +21,12 @@ export function middleware(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/", "/weekly/:path*", "/history/:path*", "/pool/:path*", "/settings/:path*"],
+  matcher: [
+    "/",
+    "/weekly/:path*",
+    "/history/:path*",
+    "/pool/:path*",
+    "/settings/:path*",
+    "/admin/:path*",
+  ],
 };

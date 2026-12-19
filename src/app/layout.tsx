@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { Navbar } from "@/components/Navbar";
-import { getSessionUser } from "@/lib/auth";
+import { getSessionUser, isAdminUser } from "@/lib/auth";
 
 export const metadata: Metadata = {
   title: "BlindDeck — Pattern-Balanced LeetCode Practice",
@@ -26,11 +26,12 @@ export default async function RootLayout({
   children: React.ReactNode;
 }) {
   const user = await getSessionUser();
+  const adminCheck = await isAdminUser(user);
 
   return (
     <html lang="en" className="dark">
       <body className="min-h-screen bg-canvas text-ink antialiased">
-        <Navbar username={user?.username ?? null} />
+        <Navbar username={user?.username ?? null} isAdmin={adminCheck.allowed} />
         <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
           {children}
         </main>
