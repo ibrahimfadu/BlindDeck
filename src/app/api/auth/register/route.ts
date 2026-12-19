@@ -11,6 +11,7 @@ import {
   normalizeAppUsername,
 } from "@/lib/auth";
 import { checkRateLimit, getClientIp } from "@/lib/rateLimit";
+import { parseJsonBody } from "@/lib/apiJson";
 
 const registerSchema = z.object({
   username: z
@@ -46,8 +47,9 @@ export async function POST(req: NextRequest) {
 
     await ensureCatalogSeeded();
 
-    const raw = await req.json();
-    const parsed = registerSchema.safeParse(raw);
+    const body = await parseJsonBody(req);
+    if (!body.ok) return body.response;
+    const parsed = registerSchema.safeParse(body.data);
     if (!parsed.success) {
       const firstErr = parsed.error.issues[0]?.message ?? "Invalid input.";
       return NextResponse.json({ error: firstErr }, { status: 400 });

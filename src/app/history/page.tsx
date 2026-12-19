@@ -11,7 +11,8 @@ import {
 } from "lucide-react";
 import { DifficultyBadge } from "@/components/DifficultyBadge";
 import { formatDuration, formatRelativeTime } from "@/lib/dates";
-import { getCached, setCached } from "@/lib/clientCache";
+import { getCached, setCached, invalidateCached } from "@/lib/clientCache";
+import { readJsonSafe, redirectIfUnauthorized } from "@/lib/safeFetch";
 
 interface HistoryItem {
   id: number;
@@ -49,6 +50,7 @@ export default function HistoryPage() {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [draftNote, setDraftNote] = useState("");
   const [savedId, setSavedId] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const loadHistory = useCallback(async () => {
     const params = new URLSearchParams();
@@ -61,19 +63,31 @@ export default function HistoryPage() {
       !query.trim() && !patternFilter && !difficultyFilter && statusFilter === "all_solved";
 
     try {
+      setError(null);
       const res = await fetch(`/api/history?${params.toString()}`, {
         cache: "no-store",
       });
-      const data = await res.json();
-      const nextItems = data.items ?? [];
+      if (redirectIfUnauthorized(res)) return;
+      const data = await readJsonSafe<{
+        items?: HistoryItem[];
+        patterns?: PatternOption[];
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        setError(data?.error ?? "Failed to load history.");
+        return;
+      }
+      const nextItems = data?.items ?? [];
       setItems(nextItems);
-      if (data.patterns) setPatterns(data.patterns);
+      if (data?.patterns) setPatterns(data.patterns);
       if (isDefault) {
         setCached("history:all_solved", {
           items: nextItems,
-          patterns: data.patterns ?? [],
+          patterns: data?.patterns ?? [],
         });
       }
+    } catch {
+      setError("Network error while loading history.");
     } finally {
       setLoading(false);
     }
@@ -86,26 +100,50 @@ export default function HistoryPage() {
   }, [loadHistory, query]);
 
   const saveNote = async (id: number) => {
-    await fetch(`/api/problems/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ notes: draftNote }),
-    });
-    setItems((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, notes: draftNote } : item))
-    );
-    setEditingId(null);
-    setSavedId(id);
-    setTimeout(() => setSavedId((cur) => (cur === id ? null : cur)), 1800);
+    setError(null);
+    try {
+      const res = await fetch(`/api/problems/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ notes: draftNote }),
+      });
+      if (redirectIfUnauthorized(res)) return;
+      if (!res.ok) {
+        const data = await readJsonSafe<{ error?: string }>(res);
+        setError(data?.error ?? "Failed to save note.");
+        return;
+      }
+      setItems((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, notes: draftNote } : item))
+      );
+      invalidateCached("history");
+      setEditingId(null);
+      setSavedId(id);
+      setTimeout(() => setSavedId((cur) => (cur === id ? null : cur)), 1800);
+    } catch {
+      setError("Network error while saving note.");
+    }
   };
 
   const resetProblem = async (id: number) => {
-    await fetch(`/api/problems/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: "unsolved" }),
-    });
-    setItems((prev) => prev.filter((item) => item.id !== id));
+    setError(null);
+    try {
+      const res = await fetch(`/api/problems/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "unsolved" }),
+      });
+      if (redirectIfUnauthorized(res)) return;
+      if (!res.ok) {
+        const data = await readJsonSafe<{ error?: string }>(res);
+        setError(data?.error ?? "Failed to re-queue problem.");
+        return;
+      }
+      setItems((prev) => prev.filter((item) => item.id !== id));
+      invalidateCached();
+    } catch {
+      setError("Network error while updating problem.");
+    }
   };
 
   return (
@@ -118,6 +156,12 @@ export default function HistoryPage() {
           Every problem you&apos;ve completed or imported — with revealed patterns, time spent, and personal notes.
         </p>
       </div>
+
+      {error && (
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-300">
+          {error}
+        </div>
+      )}
 
       {/* Filters */}
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">

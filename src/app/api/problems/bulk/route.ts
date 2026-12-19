@@ -3,6 +3,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireApiUser } from "@/lib/auth";
 import { ensureCatalogSeeded } from "@/lib/catalog";
+import { parseJsonBody } from "@/lib/apiJson";
 
 const bulkSchema = z.object({
   input: z.string().min(1).max(20000),
@@ -15,8 +16,9 @@ export async function POST(req: NextRequest) {
     await ensureCatalogSeeded();
     const userId = auth.user.id;
 
-    const raw = await req.json();
-    const parsed = bulkSchema.safeParse(raw);
+    const body = await parseJsonBody(req);
+    if (!body.ok) return body.response;
+    const parsed = bulkSchema.safeParse(body.data);
     if (!parsed.success) {
       return NextResponse.json(
         { error: "Please paste LeetCode numbers, slugs, or URLs." },

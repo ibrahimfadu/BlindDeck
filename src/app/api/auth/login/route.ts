@@ -8,6 +8,7 @@ import {
   verifyPassword,
 } from "@/lib/auth";
 import { checkRateLimit, getClientIp } from "@/lib/rateLimit";
+import { parseJsonBody } from "@/lib/apiJson";
 
 const loginSchema = z.object({
   username: z.string().trim().min(1).max(64),
@@ -25,8 +26,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const raw = await req.json();
-    const parsed = loginSchema.safeParse(raw);
+    const body = await parseJsonBody(req);
+    if (!body.ok) return body.response;
+    const parsed = loginSchema.safeParse(body.data);
     if (!parsed.success) {
       return NextResponse.json(
         { error: "Please enter both username and password." },

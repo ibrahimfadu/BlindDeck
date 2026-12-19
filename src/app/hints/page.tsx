@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Lightbulb, Search, ExternalLink, Sparkles } from "lucide-react";
 import { ProgressiveHintsPanel } from "@/components/ProgressiveHintsPanel";
 import { getCached, setCached } from "@/lib/clientCache";
+import { readJsonSafe, redirectIfUnauthorized } from "@/lib/safeFetch";
 
 interface CatalogProblem {
   leetcodeId: number;
@@ -25,14 +26,23 @@ export default function HintsPage() {
   const [customId, setCustomId] = useState("");
   const [customTitle, setCustomTitle] = useState("");
 
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   useEffect(() => {
     fetch("/api/hints", { cache: "no-store" })
-      .then((r) => r.json())
-      .then((data: HintsMeta) => {
+      .then(async (r) => {
+        if (redirectIfUnauthorized(r)) return;
+        const data = await readJsonSafe<HintsMeta & { error?: string }>(r);
+        if (!r.ok || !data) {
+          setLoadError(data?.error ?? "Failed to load problem list for hints.");
+          return;
+        }
         setMeta(data);
         setCached("hints:meta", data);
       })
-      .catch(() => {});
+      .catch(() => {
+        setLoadError("Network error while loading problem list.");
+      });
   }, []);
 
   const matches = useMemo(() => {
@@ -90,6 +100,12 @@ export default function HintsPage() {
       </div>
 
       {/* Problem Selector */}
+      {loadError && (
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-300">
+          {loadError}
+        </div>
+      )}
+
       <section className="rounded-2xl border border-line bg-surface p-5 space-y-4">
         <div className="relative">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-dim" />

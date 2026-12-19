@@ -6,6 +6,7 @@ import { requireApiUser } from "@/lib/auth";
 import { getOrCreateSettings } from "@/lib/deck";
 import { normalizeUsername } from "@/lib/leetcode";
 import { getWeekRange } from "@/lib/dates";
+import { parseJsonBody } from "@/lib/apiJson";
 
 export const dynamic = "force-dynamic";
 
@@ -64,8 +65,9 @@ export async function PATCH(req: NextRequest) {
     if (auth.errorResponse) return auth.errorResponse;
     const userId = auth.user.id;
 
-    const raw = await req.json();
-    const parsed = settingsPatchSchema.safeParse(raw);
+    const body = await parseJsonBody(req);
+    if (!body.ok) return body.response;
+    const parsed = settingsPatchSchema.safeParse(body.data);
     if (!parsed.success) {
       return NextResponse.json(
         { error: "Invalid settings values.", details: parsed.error.flatten() },

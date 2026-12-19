@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireApiUser } from "@/lib/auth";
+import { parseJsonBody } from "@/lib/apiJson";
 
 const schema = z.object({
   cycleId: z.number().int().positive(),
@@ -13,8 +14,9 @@ export async function POST(req: NextRequest) {
     const auth = await requireApiUser();
     if (auth.errorResponse) return auth.errorResponse;
 
-    const raw = await req.json();
-    const parsed = schema.safeParse(raw);
+    const body = await parseJsonBody(req);
+    if (!body.ok) return body.response;
+    const parsed = schema.safeParse(body.data);
     if (!parsed.success) {
       return NextResponse.json({ error: "Invalid request." }, { status: 400 });
     }

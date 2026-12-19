@@ -10,6 +10,8 @@ import {
   RotateCcw,
 } from "lucide-react";
 
+import { readJsonSafe, redirectIfUnauthorized } from "@/lib/safeFetch";
+
 interface HintEntry {
   level: 1 | 2 | 3 | 4;
   label: string;
@@ -70,19 +72,28 @@ export function ProgressiveHintsPanel({
           previousHints: hints.map((h) => h.hint),
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        if (data.notConfigured) setNotConfigured(true);
-        setError(data.error ?? "Failed to fetch hint.");
+      if (redirectIfUnauthorized(res)) return;
+      const data = await readJsonSafe<{
+        level?: 1 | 2 | 3 | 4;
+        label?: string;
+        hint?: string;
+        provider?: string;
+        cached?: boolean;
+        notConfigured?: boolean;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data?.hint || !data?.level) {
+        if (data?.notConfigured) setNotConfigured(true);
+        setError(data?.error ?? "Failed to fetch hint.");
         return;
       }
       setHints((prev) => [
         ...prev,
         {
-          level: data.level,
+          level: data.level!,
           label: data.label ?? STEP_LABELS[level],
-          hint: data.hint,
-          provider: data.provider,
+          hint: data.hint!,
+          provider: data.provider ?? "ai",
           cached: data.cached,
         },
       ]);

@@ -31,6 +31,7 @@ import { DifficultyBadge } from "./DifficultyBadge";
 import { WeeklySlotsStrip } from "./WeeklySlotsStrip";
 import { formatDuration, formatRelativeTime } from "@/lib/dates";
 import { invalidateCached } from "@/lib/clientCache";
+import { readJsonSafe, redirectIfUnauthorized } from "@/lib/safeFetch";
 
 export function PracticeDashboard({ initialState }: { initialState: DeckState }) {
   const [deck, setDeck] = useState<DeckState>(initialState);
@@ -79,14 +80,28 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
     }
     try {
       const res = await fetch("/api/sync", { method: "POST" });
-      const data = await res.json();
-      if (data.deck) setDeck(data.deck);
+      if (redirectIfUnauthorized(res)) return;
+      const data = await readJsonSafe<{
+        error?: string;
+        deck?: DeckState;
+        sync?: {
+          ok: boolean;
+          newlySolvedCount: number;
+          newlySolved: Array<{
+            leetcodeId: number;
+            title: string;
+            difficulty: string;
+            patternName: string;
+            wasActiveCard: boolean;
+          }>;
+          error?: string;
+        };
+      }>(res);
+      if (data?.deck) setDeck(data.deck);
 
-      if (data.sync?.ok) {
+      if (res.ok && data?.sync?.ok) {
         if (data.sync.newlySolvedCount > 0) {
-          const activeHit = data.sync.newlySolved.find(
-            (n: { wasActiveCard: boolean }) => n.wasActiveCard
-          );
+          const activeHit = data.sync.newlySolved.find((n) => n.wasActiveCard);
           if (activeHit) {
             setRevealed({
               leetcodeId: activeHit.leetcodeId,
@@ -105,20 +120,20 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
         } else if (!silent) {
           setSyncMessage({
             type: "info",
-            text: "Synced with LeetCode — no new NeetCode 150 solves found yet.",
+            text: "Synced with LeetCode — no new solves found across your sheets yet.",
           });
         }
       } else if (!silent) {
         setSyncMessage({
           type: "error",
-          text: data.sync?.error ?? "Sync failed.",
+          text: data?.error ?? data?.sync?.error ?? "Sync failed.",
         });
       }
     } catch {
       if (!silent) {
         setSyncMessage({
           type: "error",
-          text: "Could not reach the local server.",
+          text: "Could not reach the server. Please check your connection.",
         });
       }
     } finally {
@@ -149,10 +164,17 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ activeSheet: sheetSlug }),
       });
-      if (!saveRes.ok) throw new Error();
+      if (redirectIfUnauthorized(saveRes)) return;
+      if (!saveRes.ok) {
+        const errData = await readJsonSafe<{ error?: string }>(saveRes);
+        throw new Error(errData?.error ?? "Failed to switch active sheet.");
+      }
       const deckRes = await fetch("/api/deck", { cache: "no-store" });
-      if (!deckRes.ok) throw new Error();
-      const fresh = (await deckRes.json()) as DeckState;
+      if (redirectIfUnauthorized(deckRes)) return;
+      const fresh = await readJsonSafe<DeckState & { error?: string }>(deckRes);
+      if (!deckRes.ok || !fresh) {
+        throw new Error(fresh?.error ?? "Failed to reload deck.");
+      }
       setDeck(fresh);
       invalidateCached("settings");
       const sheetName =
@@ -163,8 +185,11 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
         type: "info",
         text: `Active sheet switched to ${sheetName}.`,
       });
-    } catch {
-      setSyncMessage({ type: "error", text: "Failed to switch active sheet." });
+    } catch (err) {
+      setSyncMessage({
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to switch active sheet.",
+      });
     } finally {
       setLoadingAction(null);
     }
@@ -186,14 +211,20 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
           ...(focusSlug ? { patternSlug: focusSlug } : {}),
         }),
       });
-      if (!res.ok) throw new Error();
-      const data = (await res.json()) as DeckState;
+      if (redirectIfUnauthorized(res)) return;
+      const data = await readJsonSafe<DeckState & { error?: string }>(res);
+      if (!res.ok || !data) {
+        throw new Error(data?.error ?? "Failed to draw the next problem.");
+      }
       setDeck(data);
       if (data.notice) {
         setSyncMessage({ type: "info", text: data.notice });
       }
-    } catch {
-      setSyncMessage({ type: "error", text: "Failed to draw the next problem." });
+    } catch (err) {
+      setSyncMessage({
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to draw the next problem.",
+      });
     } finally {
       setLoadingAction(null);
     }
@@ -204,11 +235,20 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
     setSyncMessage(null);
     try {
       const res = await fetch("/api/deck/dismiss", { method: "POST" });
-      if (!res.ok) throw new Error();
-      const data = (await res.json()) as DeckState;
+      if (redirectIfUnauthorized(res)) return;
+      const data = await readJsonSafe<DeckState & { error?: string }>(res);
+      if (!res.ok || !data) {
+        throw new Error(data?.error ?? "Could not switch back to Blind Deck.");
+      }
       setDeck(data);
-    } catch {
-      setSyncMessage({ type: "error", text: "Could not switch back to Blind Deck." });
+    } catch (err) {
+      setSyncMessage({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Could not switch back to Blind Deck.",
+      });
     } finally {
       setLoadingAction(null);
     }
@@ -225,8 +265,11 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
           ...(selectedDifficulty !== "any" ? { difficulty: selectedDifficulty } : {}),
         }),
       });
-      if (!res.ok) throw new Error();
-      const data = (await res.json()) as DeckState;
+      if (redirectIfUnauthorized(res)) return;
+      const data = await readJsonSafe<DeckState & { error?: string }>(res);
+      if (!res.ok || !data) {
+        throw new Error(data?.error ?? "Failed to swap problem.");
+      }
       setDeck(data);
       setSyncMessage({
         type: "info",
@@ -236,8 +279,11 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
             ? "Swapped to another problem in this same pattern."
             : "Swapped — that hidden pattern stays shuffled into this week's deck."),
       });
-    } catch {
-      setSyncMessage({ type: "error", text: "Failed to swap problem." });
+    } catch (err) {
+      setSyncMessage({
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to swap problem.",
+      });
     } finally {
       setLoadingAction(null);
     }
@@ -258,8 +304,15 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
           ...(elapsedSec > 0 && !asPrior ? { timeSpentSec: elapsedSec } : {}),
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      if (redirectIfUnauthorized(res)) return;
+      const data = await readJsonSafe<{
+        deck?: DeckState;
+        revealed?: RevealedInfo;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data?.deck || !data?.revealed) {
+        throw new Error(data?.error ?? "Could not update problem.");
+      }
       setDeck(data.deck);
       setRevealed(data.revealed);
       invalidateCached();

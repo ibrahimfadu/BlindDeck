@@ -14,6 +14,7 @@ import {
   AlertCircle,
 } from "lucide-react";
 import { formatRelativeTime } from "@/lib/dates";
+import { readJsonSafe, redirectIfUnauthorized } from "@/lib/safeFetch";
 
 interface AdminUserRow {
   id: string;
@@ -61,15 +62,22 @@ export default function AdminPage() {
     setError(null);
     try {
       const res = await fetch("/api/admin/users", { cache: "no-store" });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? "Access denied.");
+      if (redirectIfUnauthorized(res)) return;
+      const data = await readJsonSafe<{
+        users?: AdminUserRow[];
+        summary?: Summary;
+        adminRule?: "env" | "first_user";
+        currentAdmin?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data?.summary) {
+        setError(data?.error ?? "Access denied.");
         return;
       }
       setUsers(data.users ?? []);
       setSummary(data.summary);
-      setAdminRule(data.adminRule);
-      setCurrentAdmin(data.currentAdmin);
+      if (data.adminRule) setAdminRule(data.adminRule);
+      if (data.currentAdmin) setCurrentAdmin(data.currentAdmin);
     } catch {
       setError("Failed to load users.");
     } finally {
@@ -90,13 +98,15 @@ export default function AdminPage() {
       return;
     }
     setDeletingId(user.id);
+    setError(null);
     try {
       const res = await fetch(`/api/admin/users/${user.id}`, {
         method: "DELETE",
       });
-      const data = await res.json();
+      if (redirectIfUnauthorized(res)) return;
+      const data = await readJsonSafe<{ error?: string }>(res);
       if (!res.ok) {
-        setError(data.error ?? "Could not delete user.");
+        setError(data?.error ?? "Could not delete user.");
         return;
       }
       setUsers((prev) => prev.filter((u) => u.id !== user.id));
@@ -104,6 +114,8 @@ export default function AdminPage() {
         ...prev,
         totalUsers: Math.max(0, prev.totalUsers - 1),
       }));
+    } catch {
+      setError("Network error while deleting user.");
     } finally {
       setDeletingId(null);
     }

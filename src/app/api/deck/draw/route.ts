@@ -31,9 +31,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(state);
   } catch (err) {
     console.error("POST /api/deck/draw failed:", err);
-    return NextResponse.json(
-      { error: "Failed to draw next problem." },
-      { status: 500 }
-    );
+    const msg = err instanceof Error ? err.message : "Failed to draw next problem.";
+    const status = msg === "Pattern not found." ? 404 : 500;
+    return NextResponse.json({ error: msg }, { status });
   }
 }

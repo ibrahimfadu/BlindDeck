@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireApiUser } from "@/lib/auth";
 import { completeProblem } from "@/lib/deck";
+import { parseJsonBody } from "@/lib/apiJson";
 
 const completeSchema = z.object({
   problemId: z.number().int().positive(),
@@ -15,8 +16,9 @@ export async function POST(req: NextRequest) {
     const auth = await requireApiUser();
     if (auth.errorResponse) return auth.errorResponse;
 
-    const raw = await req.json();
-    const parsed = completeSchema.safeParse(raw);
+    const body = await parseJsonBody(req);
+    if (!body.ok) return body.response;
+    const parsed = completeSchema.safeParse(body.data);
     if (!parsed.success) {
       return NextResponse.json(
         { error: "Invalid request payload.", details: parsed.error.flatten() },
@@ -33,9 +35,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(result);
   } catch (err) {
     console.error("POST /api/deck/complete failed:", err);
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to complete problem." },
-      { status: 500 }
-    );
+    const msg = err instanceof Error ? err.message : "Failed to complete problem.";
+    const status = msg === "Problem not found." ? 404 : 500;
+    return NextResponse.json({ error: msg }, { status });
   }
 }

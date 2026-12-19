@@ -13,7 +13,8 @@ import {
   Layers,
 } from "lucide-react";
 import { DifficultyBadge } from "@/components/DifficultyBadge";
-import { getCached, setCached } from "@/lib/clientCache";
+import { getCached, setCached, invalidateCached } from "@/lib/clientCache";
+import { readJsonSafe, redirectIfUnauthorized } from "@/lib/safeFetch";
 
 interface PoolItem {
   id: number;
@@ -90,6 +91,7 @@ export default function PoolPage() {
   const [bulkInput, setBulkInput] = useState("");
   const [bulkResult, setBulkResult] = useState<string | null>(null);
   const [bulkLoading, setBulkLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const loadPool = useCallback(async () => {
     const params = new URLSearchParams();
@@ -103,10 +105,16 @@ export default function PoolPage() {
     params.set("difficulty", difficultyFilter);
 
     try {
+      setError(null);
       const res = await fetch(`/api/problems?${params.toString()}`, {
         cache: "no-store",
       });
-      const data = await res.json();
+      if (redirectIfUnauthorized(res)) return;
+      const data = await readJsonSafe<PoolCachePayload & { error?: string }>(res);
+      if (!res.ok || !data) {
+        setError(data?.error ?? "Failed to load problem pool.");
+        return;
+      }
       setItems(data.items ?? []);
       if (data.counts) setCounts(data.counts);
       if (data.sheets) setSheets(data.sheets);
@@ -125,6 +133,8 @@ export default function PoolPage() {
           patterns: data.patterns ?? [],
         });
       }
+    } catch {
+      setError("Network error while loading problem pool.");
     } finally {
       setLoading(false);
     }
@@ -137,33 +147,53 @@ export default function PoolPage() {
   }, [loadPool, query]);
 
   const setStatus = async (id: number, status: "unsolved" | "prior_solved") => {
-    await fetch(`/api/problems/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status }),
-    });
-    await loadPool();
+    setError(null);
+    try {
+      const res = await fetch(`/api/problems/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status }),
+      });
+      if (redirectIfUnauthorized(res)) return;
+      if (!res.ok) {
+        const data = await readJsonSafe<{ error?: string }>(res);
+        setError(data?.error ?? "Failed to update problem status.");
+        return;
+      }
+      invalidateCached();
+      await loadPool();
+    } catch {
+      setError("Network error while updating problem.");
+    }
   };
 
   const handleBulkImport = async () => {
     if (!bulkInput.trim()) return;
     setBulkLoading(true);
     setBulkResult(null);
+    setError(null);
     try {
       const res = await fetch("/api/problems/bulk", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ input: bulkInput }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      if (redirectIfUnauthorized(res)) return;
+      const data = await readJsonSafe<{
+        matchedCount?: number;
+        newlyMarkedCount?: number;
+        alreadySolvedCount?: number;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data) throw new Error(data?.error ?? "Import failed.");
       setBulkResult(
-        `Matched ${data.matchedCount} problems — marked ${data.newlyMarkedCount} new as already solved (${data.alreadySolvedCount} were already done).`
+        `Matched ${data.matchedCount ?? 0} problems — marked ${data.newlyMarkedCount ?? 0} new as already solved (${data.alreadySolvedCount ?? 0} were already done).`
       );
       setBulkInput("");
+      invalidateCached();
       await loadPool();
     } catch (err) {
-      setBulkResult(err instanceof Error ? err.message : "Import failed.");
+      setError(err instanceof Error ? err.message : "Import failed.");
     } finally {
       setBulkLoading(false);
     }
@@ -219,6 +249,12 @@ export default function PoolPage() {
       </div>
 
       {/* Sheet Filter Pills */}
+      {error && (
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-300">
+          {error}
+        </div>
+      )}
+
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
         <span className="mr-1 inline-flex shrink-0 items-center gap-1 text-[11px] font-medium uppercase tracking-wider text-ink-dim">
           <Layers className="h-3.5 w-3.5 text-amber-400" />

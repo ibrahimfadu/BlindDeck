@@ -14,6 +14,7 @@ import { DifficultyBadge } from "@/components/DifficultyBadge";
 import { WeeklySlotsStrip } from "@/components/WeeklySlotsStrip";
 import { formatRelativeTime } from "@/lib/dates";
 import { getCached, setCached } from "@/lib/clientCache";
+import { readJsonSafe, redirectIfUnauthorized } from "@/lib/safeFetch";
 import type { MaskedSlot } from "@/lib/types";
 
 interface PatternCov {
@@ -68,15 +69,24 @@ export default function WeeklyPage() {
     () => getCached<CycleData[]>("weekly") ?? []
   );
   const [loading, setLoading] = useState(() => !getCached<CycleData[]>("weekly"));
+  const [error, setError] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<number | null>(null);
 
   const loadWeekly = useCallback(async () => {
     try {
+      setError(null);
       const res = await fetch("/api/weekly", { cache: "no-store" });
-      const data = await res.json();
-      const next = data.cycles ?? [];
+      if (redirectIfUnauthorized(res)) return;
+      const data = await readJsonSafe<{ cycles?: CycleData[]; error?: string }>(res);
+      if (!res.ok) {
+        setError(data?.error ?? "Failed to load weekly overview.");
+        return;
+      }
+      const next = data?.cycles ?? [];
       setCycles(next);
       setCached("weekly", next);
+    } catch {
+      setError("Network error while loading weekly overview.");
     } finally {
       setLoading(false);
     }
@@ -88,13 +98,22 @@ export default function WeeklyPage() {
 
   const toggleReveal = async (cycle: CycleData) => {
     setTogglingId(cycle.id);
+    setError(null);
     try {
-      await fetch("/api/weekly/reveal", {
+      const res = await fetch("/api/weekly/reveal", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ cycleId: cycle.id, reveal: !cycle.manuallyRevealed }),
       });
+      if (redirectIfUnauthorized(res)) return;
+      if (!res.ok) {
+        const data = await readJsonSafe<{ error?: string }>(res);
+        setError(data?.error ?? "Failed to update reveal setting.");
+        return;
+      }
       await loadWeekly();
+    } catch {
+      setError("Network error while updating reveal state.");
     } finally {
       setTogglingId(null);
     }
@@ -120,6 +139,12 @@ export default function WeeklyPage() {
           The active week stays masked so you don&apos;t know which patterns remain. Completed weeks automatically unlock the full 18-pattern breakdown.
         </p>
       </div>
+
+      {error && (
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-300">
+          {error}
+        </div>
+      )}
 
       <div className="space-y-6">
         {cycles.map((cycle) => {

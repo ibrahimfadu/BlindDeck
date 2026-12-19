@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { EyeOff, ArrowRight, AlertCircle, ShieldCheck } from "lucide-react";
+import { readJsonSafe } from "@/lib/safeFetch";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -24,9 +25,9 @@ export default function LoginPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username, password }),
       });
-      const data = await res.json();
+      const data = await readJsonSafe<{ error?: string }>(res);
       if (!res.ok) {
-        setError(data.error ?? "Something went wrong.");
+        setError(data?.error ?? "Something went wrong.");
         return;
       }
       router.push("/");

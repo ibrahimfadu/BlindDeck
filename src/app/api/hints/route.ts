@@ -8,6 +8,7 @@ import {
   getConfiguredProvider,
   HINT_LEVEL_META,
 } from "@/lib/aiHints";
+import { parseJsonBody } from "@/lib/apiJson";
 
 export const dynamic = "force-dynamic";
 
@@ -62,8 +63,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const raw = await req.json();
-    const parsed = hintSchema.safeParse(raw);
+    const body = await parseJsonBody(req);
+    if (!body.ok) return body.response;
+    const parsed = hintSchema.safeParse(body.data);
     if (!parsed.success) {
       return NextResponse.json(
         { error: "Please enter a valid LeetCode problem number (1–10000)." },

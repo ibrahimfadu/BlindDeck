@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireApiUser } from "@/lib/auth";
+import { parseJsonBody } from "@/lib/apiJson";
 
 const patchSchema = z.object({
   status: z.enum(["unsolved", "solved", "prior_solved"]).optional(),
@@ -24,8 +25,9 @@ export async function PATCH(
       return NextResponse.json({ error: "Invalid problem ID." }, { status: 400 });
     }
 
-    const raw = await req.json();
-    const parsed = patchSchema.safeParse(raw);
+    const body = await parseJsonBody(req);
+    if (!body.ok) return body.response;
+    const parsed = patchSchema.safeParse(body.data);
     if (!parsed.success) {
       return NextResponse.json({ error: "Invalid update payload." }, { status: 400 });
     }

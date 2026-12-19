@@ -9,7 +9,8 @@ import {
   AlertCircle,
 } from "lucide-react";
 import { formatRelativeTime } from "@/lib/dates";
-import { getCached, setCached } from "@/lib/clientCache";
+import { getCached, setCached, invalidateCached } from "@/lib/clientCache";
+import { readJsonSafe, redirectIfUnauthorized } from "@/lib/safeFetch";
 
 type DifficultyMixOption =
   | "balanced"
@@ -81,20 +82,39 @@ export default function SettingsPage() {
   } | null>(null);
 
   const loadSettings = useCallback(async () => {
-    const res = await fetch("/api/settings", { cache: "no-store" });
-    const data = await res.json();
-    const s = data.settings as SettingsData;
-    const recentLogs = data.recentLogs ?? [];
-    setSettings(s);
-    setLogs(recentLogs);
-    setCached("settings", { settings: s, logs: recentLogs });
-    setUsername(s.leetcodeUsername ?? "");
-    setWeeklyTarget(s.weeklyTarget);
-    setActiveSheet(s.activeSheet ?? "all");
-    setHideDifficulty(s.hideDifficulty);
-    setAutoSyncOnLoad(s.autoSyncOnLoad);
-    setRolloverMode(s.rolloverMode);
-    setDifficultyMix(s.difficultyMix);
+    try {
+      const res = await fetch("/api/settings", { cache: "no-store" });
+      if (redirectIfUnauthorized(res)) return;
+      const data = await readJsonSafe<{
+        settings?: SettingsData;
+        recentLogs?: SyncLogRow[];
+        error?: string;
+      }>(res);
+      if (!res.ok || !data?.settings) {
+        setFeedback({
+          type: "error",
+          text: data?.error ?? "Failed to load settings. Please refresh.",
+        });
+        return;
+      }
+      const s = data.settings;
+      const recentLogs = data.recentLogs ?? [];
+      setSettings(s);
+      setLogs(recentLogs);
+      setCached("settings", { settings: s, logs: recentLogs });
+      setUsername(s.leetcodeUsername ?? "");
+      setWeeklyTarget(s.weeklyTarget);
+      setActiveSheet(s.activeSheet ?? "all");
+      setHideDifficulty(s.hideDifficulty);
+      setAutoSyncOnLoad(s.autoSyncOnLoad);
+      setRolloverMode(s.rolloverMode);
+      setDifficultyMix(s.difficultyMix);
+    } catch {
+      setFeedback({
+        type: "error",
+        text: "Could not reach the server to load settings.",
+      });
+    }
   }, []);
 
   useEffect(() => {
@@ -119,10 +139,14 @@ export default function SettingsPage() {
           adjustCurrentWeek,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      if (redirectIfUnauthorized(res)) return;
+      const data = await readJsonSafe<{ settings?: SettingsData; error?: string }>(res);
+      if (!res.ok || !data?.settings) {
+        throw new Error(data?.error ?? "Failed to save settings.");
+      }
       setSettings(data.settings);
       setCached("settings", { settings: data.settings, logs });
+      invalidateCached("weekly");
       setUsername(data.settings.leetcodeUsername ?? "");
       setFeedback({ type: "success", text: "Settings saved." });
     } catch (err) {
@@ -140,21 +164,37 @@ export default function SettingsPage() {
     setFeedback(null);
     try {
       // Save username first so it persists even if user only typed it here
-      await fetch("/api/settings", {
+      const saveRes = await fetch("/api/settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ leetcodeUsername: username.trim() || null }),
       });
+      if (redirectIfUnauthorized(saveRes)) return;
+      if (!saveRes.ok) {
+        const errData = await readJsonSafe<{ error?: string }>(saveRes);
+        throw new Error(errData?.error ?? "Could not save LeetCode username.");
+      }
 
       const res = await fetch("/api/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username: username.trim() }),
       });
-      const data = await res.json();
+      if (redirectIfUnauthorized(res)) return;
+      const data = await readJsonSafe<{
+        error?: string;
+        sync?: {
+          ok: boolean;
+          username: string;
+          fetchedCount: number;
+          newlySolvedCount: number;
+          error?: string;
+        };
+      }>(res);
       await loadSettings();
 
-      if (data.sync?.ok) {
+      if (res.ok && data?.sync?.ok) {
+        if (data.sync.newlySolvedCount > 0) invalidateCached();
         setFeedback({
           type: "success",
           text: `Connected to @${data.sync.username}! Fetched ${data.sync.fetchedCount} recent AC submissions (${data.sync.newlySolvedCount} newly marked solved).`,
@@ -162,17 +202,40 @@ export default function SettingsPage() {
       } else {
         setFeedback({
           type: "error",
-          text: data.sync?.error ?? "Sync failed.",
+          text: data?.error ?? data?.sync?.error ?? "Sync failed.",
         });
       }
-    } catch {
-      setFeedback({ type: "error", text: "Failed to reach LeetCode sync API." });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Failed to reach LeetCode sync API.",
+      });
     } finally {
       setSyncing(false);
     }
   };
 
   if (!settings) {
+    if (feedback?.type === "error") {
+      return (
+        <div className="mx-auto max-w-md rounded-2xl border border-rose-500/30 bg-rose-500/10 p-6 text-center space-y-3">
+          <AlertCircle className="mx-auto h-6 w-6 text-rose-400" />
+          <p className="text-sm text-rose-200">{feedback.text}</p>
+          <button
+            onClick={() => {
+              setFeedback(null);
+              loadSettings();
+            }}
+            className="rounded-lg bg-elevated px-4 py-1.5 text-xs font-medium text-ink ring-1 ring-line hover:border-slate-600"
+          >
+            Retry
+          </button>
+        </div>
+      );
+    }
     return <div className="h-64 animate-pulse rounded-2xl bg-surface" />;
   }
 
