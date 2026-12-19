@@ -9,6 +9,7 @@ import {
   AlertCircle,
 } from "lucide-react";
 import { formatRelativeTime } from "@/lib/dates";
+import { getCached, setCached } from "@/lib/clientCache";
 
 type DifficultyMixOption =
   | "balanced"
@@ -47,18 +48,29 @@ interface SyncLogRow {
 }
 
 export default function SettingsPage() {
-  const [settings, setSettings] = useState<SettingsData | null>(null);
-  const [logs, setLogs] = useState<SyncLogRow[]>([]);
-  const [username, setUsername] = useState("");
-  const [weeklyTarget, setWeeklyTarget] = useState(18);
+  const initialSettingsCache = getCached<{
+    settings: SettingsData;
+    logs: SyncLogRow[];
+  }>("settings");
+  const s0 = initialSettingsCache?.settings ?? null;
+
+  const [settings, setSettings] = useState<SettingsData | null>(() => s0);
+  const [logs, setLogs] = useState<SyncLogRow[]>(
+    () => initialSettingsCache?.logs ?? []
+  );
+  const [username, setUsername] = useState(() => s0?.leetcodeUsername ?? "");
+  const [weeklyTarget, setWeeklyTarget] = useState(() => s0?.weeklyTarget ?? 18);
   const [activeSheet, setActiveSheet] = useState<
     "all" | "neetcode-150" | "striver-sde" | "blind-75" | "grind-75"
-  >("all");
-  const [hideDifficulty, setHideDifficulty] = useState(true);
-  const [autoSyncOnLoad, setAutoSyncOnLoad] = useState(true);
-  const [rolloverMode, setRolloverMode] = useState<"rollover" | "fresh">("rollover");
-  const [difficultyMix, setDifficultyMix] =
-    useState<DifficultyMixOption>("balanced");
+  >(() => s0?.activeSheet ?? "all");
+  const [hideDifficulty, setHideDifficulty] = useState(() => s0?.hideDifficulty ?? true);
+  const [autoSyncOnLoad, setAutoSyncOnLoad] = useState(() => s0?.autoSyncOnLoad ?? true);
+  const [rolloverMode, setRolloverMode] = useState<"rollover" | "fresh">(
+    () => s0?.rolloverMode ?? "rollover"
+  );
+  const [difficultyMix, setDifficultyMix] = useState<DifficultyMixOption>(
+    () => s0?.difficultyMix ?? "balanced"
+  );
   const [adjustCurrentWeek, setAdjustCurrentWeek] = useState(true);
 
   const [saving, setSaving] = useState(false);
@@ -72,8 +84,10 @@ export default function SettingsPage() {
     const res = await fetch("/api/settings", { cache: "no-store" });
     const data = await res.json();
     const s = data.settings as SettingsData;
+    const recentLogs = data.recentLogs ?? [];
     setSettings(s);
-    setLogs(data.recentLogs ?? []);
+    setLogs(recentLogs);
+    setCached("settings", { settings: s, logs: recentLogs });
     setUsername(s.leetcodeUsername ?? "");
     setWeeklyTarget(s.weeklyTarget);
     setActiveSheet(s.activeSheet ?? "all");
@@ -108,6 +122,7 @@ export default function SettingsPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
       setSettings(data.settings);
+      setCached("settings", { settings: data.settings, logs });
       setUsername(data.settings.leetcodeUsername ?? "");
       setFeedback({ type: "success", text: "Settings saved." });
     } catch (err) {

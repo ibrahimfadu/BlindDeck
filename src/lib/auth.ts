@@ -42,6 +42,8 @@ export function verifyPassword(password: string, storedHash: string): boolean {
 
 interface SessionPayload {
   uid: string;
+  usr?: string;
+  adm?: boolean;
   exp: number;
 }
 
@@ -81,9 +83,16 @@ function verifyToken(token: string): SessionPayload | null {
   }
 }
 
-export function attachSessionCookie(res: NextResponse, userId: string): void {
+export function attachSessionCookie(
+  res: NextResponse,
+  userId: string,
+  username?: string,
+  isAdmin?: boolean
+): void {
   const token = signToken({
     uid: userId,
+    ...(username ? { usr: username } : {}),
+    ...(isAdmin !== undefined ? { adm: isAdmin } : {}),
     exp: Date.now() + SESSION_MAX_AGE_SEC * 1000,
   });
 
@@ -109,8 +118,13 @@ export function clearSessionCookie(res: NextResponse): void {
 export interface SessionUser {
   id: string;
   username: string;
+  isAdmin?: boolean;
 }
 
+/**
+ * Fast zero-DB session check from the HMAC-signed cookie payload.
+ * Falls back to the database only for legacy cookies issued before username/admin claims were added.
+ */
 export async function getSessionUser(): Promise<SessionUser | null> {
   const cookieStore = await cookies();
   const raw = cookieStore.get(SESSION_COOKIE_NAME)?.value;
@@ -118,6 +132,14 @@ export async function getSessionUser(): Promise<SessionUser | null> {
 
   const payload = verifyToken(raw);
   if (!payload) return null;
+
+  if (payload.usr) {
+    return {
+      id: payload.uid,
+      username: payload.usr,
+      isAdmin: Boolean(payload.adm),
+    };
+  }
 
   const user = await prisma.user.findUnique({
     where: { id: payload.uid },

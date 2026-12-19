@@ -117,6 +117,85 @@ export async function seedCatalog(): Promise<void> {
   }
 }
 
+export interface CachedProblem {
+  id: number;
+  leetcodeId: number;
+  title: string;
+  titleSlug: string;
+  difficulty: string;
+  patternId: number;
+  patternName: string;
+  patternSlug: string;
+  url: string;
+  sheetSlugs: string[];
+}
+
+export interface CachedCatalog {
+  patterns: Array<{ id: number; slug: string; name: string; description: string; sortOrder: number }>;
+  sheets: Array<{ id: number; slug: string; name: string; description: string; sortOrder: number }>;
+  problems: CachedProblem[];
+  problemById: Map<number, CachedProblem>;
+  patternById: Map<number, { id: number; slug: string; name: string; description: string; sortOrder: number }>;
+  fetchedAt: number;
+}
+
+const CATALOG_TTL_MS = 10 * 60 * 1000; // 10 minutes
+let catalogCache: CachedCatalog | null = null;
+let catalogInFlight: Promise<CachedCatalog> | null = null;
+
+/**
+ * Returns the static catalog (18 patterns, 4 sheets, 219 problems) cached in process memory.
+ * Cuts 3–6 Postgres round-trips off every single page load and API request.
+ */
+export async function getCachedCatalog(): Promise<CachedCatalog> {
+  await ensureCatalogSeeded();
+  if (catalogCache && Date.now() - catalogCache.fetchedAt < CATALOG_TTL_MS) {
+    return catalogCache;
+  }
+  if (!catalogInFlight) {
+    catalogInFlight = (async () => {
+      const [patterns, sheets, rawProblems] = await Promise.all([
+        prisma.pattern.findMany({ orderBy: { sortOrder: "asc" } }),
+        prisma.sheet.findMany({ orderBy: { sortOrder: "asc" } }),
+        prisma.problem.findMany({
+          include: {
+            pattern: { select: { name: true, slug: true } },
+            sheets: { select: { sheet: { select: { slug: true } } } },
+          },
+          orderBy: { leetcodeId: "asc" },
+        }),
+      ]);
+
+      const problems: CachedProblem[] = rawProblems.map((p) => ({
+        id: p.id,
+        leetcodeId: p.leetcodeId,
+        title: p.title,
+        titleSlug: p.titleSlug,
+        difficulty: p.difficulty,
+        patternId: p.patternId,
+        patternName: p.pattern.name,
+        patternSlug: p.pattern.slug,
+        url: p.url,
+        sheetSlugs: p.sheets.map((ps) => ps.sheet.slug),
+      }));
+
+      const built: CachedCatalog = {
+        patterns,
+        sheets,
+        problems,
+        problemById: new Map(problems.map((p) => [p.id, p])),
+        patternById: new Map(patterns.map((p) => [p.id, p])),
+        fetchedAt: Date.now(),
+      };
+      catalogCache = built;
+      return built;
+    })().finally(() => {
+      catalogInFlight = null;
+    });
+  }
+  return catalogInFlight;
+}
+
 export async function ensureCatalogSeeded(): Promise<void> {
   const expectedProblemCount = buildAllProblems().length;
   if (!seededPromise) {

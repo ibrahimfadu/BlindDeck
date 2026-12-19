@@ -13,6 +13,7 @@ import {
   Layers,
 } from "lucide-react";
 import { DifficultyBadge } from "@/components/DifficultyBadge";
+import { getCached, setCached } from "@/lib/clientCache";
 
 interface PoolItem {
   id: number;
@@ -53,17 +54,30 @@ const SHEET_BADGE: Record<string, string> = {
   "grind-75": "G75",
 };
 
+interface PoolCachePayload {
+  items: PoolItem[];
+  counts: PoolCounts;
+  sheets: SheetCount[];
+  patterns: PatternOpt[];
+}
+
 export default function PoolPage() {
-  const [items, setItems] = useState<PoolItem[]>([]);
-  const [counts, setCounts] = useState<PoolCounts>({
-    total: 0,
-    unsolved: 0,
-    solved: 0,
-    priorSolved: 0,
-  });
-  const [sheets, setSheets] = useState<SheetCount[]>([]);
-  const [patterns, setPatterns] = useState<PatternOpt[]>([]);
-  const [loading, setLoading] = useState(true);
+  const initialCache = getCached<PoolCachePayload>("pool:default");
+  const [items, setItems] = useState<PoolItem[]>(() => initialCache?.items ?? []);
+  const [counts, setCounts] = useState<PoolCounts>(
+    () =>
+      initialCache?.counts ?? {
+        total: 0,
+        unsolved: 0,
+        solved: 0,
+        priorSolved: 0,
+      }
+  );
+  const [sheets, setSheets] = useState<SheetCount[]>(() => initialCache?.sheets ?? []);
+  const [patterns, setPatterns] = useState<PatternOpt[]>(
+    () => initialCache?.patterns ?? []
+  );
+  const [loading, setLoading] = useState(() => !initialCache);
   const [revealPatterns, setRevealPatterns] = useState(false);
   const [query, setQuery] = useState("");
   const [sheetFilter, setSheetFilter] = useState("all");
@@ -97,15 +111,30 @@ export default function PoolPage() {
       if (data.counts) setCounts(data.counts);
       if (data.sheets) setSheets(data.sheets);
       if (data.patterns) setPatterns(data.patterns);
+      const isDefault =
+        !revealPatterns &&
+        !query.trim() &&
+        sheetFilter === "all" &&
+        statusFilter === "all" &&
+        difficultyFilter === "all";
+      if (isDefault) {
+        setCached<PoolCachePayload>("pool:default", {
+          items: data.items ?? [],
+          counts: data.counts,
+          sheets: data.sheets ?? [],
+          patterns: data.patterns ?? [],
+        });
+      }
     } finally {
       setLoading(false);
     }
   }, [revealPatterns, query, sheetFilter, patternFilter, statusFilter, difficultyFilter]);
 
   useEffect(() => {
-    const t = setTimeout(loadPool, 150);
+    const delay = query.trim() ? 140 : 0;
+    const t = setTimeout(loadPool, delay);
     return () => clearTimeout(t);
-  }, [loadPool]);
+  }, [loadPool, query]);
 
   const setStatus = async (id: number, status: "unsolved" | "prior_solved") => {
     await fetch(`/api/problems/${id}`, {

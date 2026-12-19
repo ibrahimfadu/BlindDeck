@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { DifficultyBadge } from "@/components/DifficultyBadge";
 import { formatDuration, formatRelativeTime } from "@/lib/dates";
+import { getCached, setCached } from "@/lib/clientCache";
 
 interface HistoryItem {
   id: number;
@@ -33,9 +34,14 @@ interface PatternOption {
 }
 
 export default function HistoryPage() {
-  const [items, setItems] = useState<HistoryItem[]>([]);
-  const [patterns, setPatterns] = useState<PatternOption[]>([]);
-  const [loading, setLoading] = useState(true);
+  const initialCache = getCached<{ items: HistoryItem[]; patterns: PatternOption[] }>(
+    "history:all_solved"
+  );
+  const [items, setItems] = useState<HistoryItem[]>(() => initialCache?.items ?? []);
+  const [patterns, setPatterns] = useState<PatternOption[]>(
+    () => initialCache?.patterns ?? []
+  );
+  const [loading, setLoading] = useState(() => !initialCache);
   const [query, setQuery] = useState("");
   const [patternFilter, setPatternFilter] = useState("");
   const [difficultyFilter, setDifficultyFilter] = useState("");
@@ -51,22 +57,33 @@ export default function HistoryPage() {
     if (difficultyFilter) params.set("difficulty", difficultyFilter);
     params.set("status", statusFilter);
 
+    const isDefault =
+      !query.trim() && !patternFilter && !difficultyFilter && statusFilter === "all_solved";
+
     try {
       const res = await fetch(`/api/history?${params.toString()}`, {
         cache: "no-store",
       });
       const data = await res.json();
-      setItems(data.items ?? []);
+      const nextItems = data.items ?? [];
+      setItems(nextItems);
       if (data.patterns) setPatterns(data.patterns);
+      if (isDefault) {
+        setCached("history:all_solved", {
+          items: nextItems,
+          patterns: data.patterns ?? [],
+        });
+      }
     } finally {
       setLoading(false);
     }
   }, [query, patternFilter, difficultyFilter, statusFilter]);
 
   useEffect(() => {
-    const t = setTimeout(loadHistory, 180);
+    const delay = query.trim() ? 150 : 0;
+    const t = setTimeout(loadHistory, delay);
     return () => clearTimeout(t);
-  }, [loadHistory]);
+  }, [loadHistory, query]);
 
   const saveNote = async (id: number) => {
     await fetch(`/api/problems/${id}`, {

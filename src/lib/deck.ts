@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { prisma } from "./prisma";
-import { ensureCatalogSeeded } from "./catalog";
+import { ensureCatalogSeeded, getCachedCatalog } from "./catalog";
 import { getWeekRange, toDateKey } from "./dates";
 
 export type DifficultyMix =
@@ -942,21 +942,24 @@ export async function completeProblem(
   };
 }
 
-async function computeStreak(userId: string): Promise<{ currentStreak: number; solvedToday: number }> {
-  const solved = await prisma.userProblemProgress.findMany({
-    where: { userId, status: "solved", solvedAt: { not: null } },
-    select: { solvedAt: true },
-  });
-
+function computeStreakFromRows(
+  rows: Array<{ status: string; solvedAt: Date | null }>,
+  weekStartDate: Date,
+  weekEndDate: Date
+): { currentStreak: number; solvedToday: number; weeklySolvedCount: number } {
   const daySet = new Set<string>();
   const todayKey = toDateKey(new Date());
   let solvedToday = 0;
+  let weeklySolvedCount = 0;
 
-  for (const row of solved) {
-    if (!row.solvedAt) continue;
+  for (const row of rows) {
+    if (row.status !== "solved" || !row.solvedAt) continue;
     const key = toDateKey(row.solvedAt);
     daySet.add(key);
     if (key === todayKey) solvedToday++;
+    if (row.solvedAt >= weekStartDate && row.solvedAt <= weekEndDate) {
+      weeklySolvedCount++;
+    }
   }
 
   let streak = 0;
@@ -968,41 +971,27 @@ async function computeStreak(userId: string): Promise<{ currentStreak: number; s
     cursor.setDate(cursor.getDate() - 1);
   }
 
-  return { currentStreak: streak, solvedToday };
+  return { currentStreak: streak, solvedToday, weeklySolvedCount };
 }
 
 export async function getMaskedDeckState(userId: string) {
-  const { cycle, settings, week } = await getOrCreateCurrentCycle(userId);
-  const activeSheet = settings.activeSheet || "all";
+  const [{ cycle, settings, week }, catalog, progressRows] = await Promise.all([
+    getOrCreateCurrentCycle(userId),
+    getCachedCatalog(),
+    prisma.userProblemProgress.findMany({ where: { userId } }),
+  ]);
 
-  const [allProblems, allSheets, allPatterns, progressMap, streakData, weeklySolvedCount] =
-    await Promise.all([
-      prisma.problem.findMany({
-        select: {
-          id: true,
-          difficulty: true,
-          patternId: true,
-          sheets: { select: { sheet: { select: { slug: true } } } },
-        },
-      }),
-      prisma.sheet.findMany({ orderBy: { sortOrder: "asc" } }),
-      prisma.pattern.findMany({ orderBy: { sortOrder: "asc" } }),
-      getProgressMapForUser(userId),
-      computeStreak(userId),
-      prisma.userProblemProgress.count({
-        where: {
-          userId,
-          status: "solved",
-          solvedAt: { gte: week.startDate, lte: week.endDate },
-        },
-      }),
-    ]);
+  const activeSheet = settings.activeSheet || "all";
+  const allProblems = catalog.problems;
+  const allSheets = catalog.sheets;
+  const allPatterns = catalog.patterns;
+  const progressMap = new Map(progressRows.map((r) => [r.problemId, r]));
+  const streakData = computeStreakFromRows(progressRows, week.startDate, week.endDate);
+  const weeklySolvedCount = streakData.weeklySolvedCount;
 
   // Build per-sheet stats
   const sheets = allSheets.map((s) => {
-    const inSheet = allProblems.filter((p) =>
-      p.sheets.some((ps) => ps.sheet.slug === s.slug)
-    );
+    const inSheet = allProblems.filter((p) => p.sheetSlugs.includes(s.slug));
     let solved = 0;
     let priorSolved = 0;
     for (const p of inSheet) {
@@ -1024,9 +1013,7 @@ export async function getMaskedDeckState(userId: string) {
   const activePool =
     activeSheet === "all"
       ? allProblems
-      : allProblems.filter((p) =>
-          p.sheets.some((ps) => ps.sheet.slug === activeSheet)
-        );
+      : allProblems.filter((p) => p.sheetSlugs.includes(activeSheet));
 
   let totalSolvedCount = 0;
   let priorSolvedCount = 0;
@@ -1090,18 +1077,7 @@ export async function getMaskedDeckState(userId: string) {
   } | null = null;
 
   if (activeSlot && activeSlot.problemId) {
-    const prob = await prisma.problem.findUnique({
-      where: { id: activeSlot.problemId },
-      select: {
-        id: true,
-        leetcodeId: true,
-        title: true,
-        titleSlug: true,
-        url: true,
-        difficulty: true,
-        pattern: { select: { name: true, slug: true } },
-      },
-    });
+    const prob = catalog.problemById.get(activeSlot.problemId);
     const st = prob ? progressMap.get(prob.id)?.status ?? "unsolved" : "solved";
 
     if (prob && st === "unsolved") {
@@ -1111,8 +1087,8 @@ export async function getMaskedDeckState(userId: string) {
         slotIndex: activeSlot.slotIndex,
         isBonus: activeSlot.isBonus,
         isFocused: activeSlot.isFocused,
-        focusedPatternName: activeSlot.isFocused ? prob.pattern.name : null,
-        focusedPatternSlug: activeSlot.isFocused ? prob.pattern.slug : null,
+        focusedPatternName: activeSlot.isFocused ? prob.patternName : null,
+        focusedPatternSlug: activeSlot.isFocused ? prob.patternSlug : null,
         assignedAt: activeSlot.assignedAt?.toISOString() ?? null,
         problem: {
           id: prob.id,
@@ -1141,17 +1117,8 @@ export async function getMaskedDeckState(userId: string) {
     .map((s) => s.problemId as number);
 
   const uniqueRecentIds = Array.from(new Set(completedProblemIds));
-  const recentSolvedRows =
-    uniqueRecentIds.length > 0
-      ? await prisma.problem.findMany({
-          where: { id: { in: uniqueRecentIds } },
-          include: { pattern: true },
-        })
-      : [];
-
-  const recentMap = new Map(recentSolvedRows.map((p) => [p.id, p]));
   const recentReveals = uniqueRecentIds
-    .map((id) => recentMap.get(id))
+    .map((id) => catalog.problemById.get(id))
     .filter((p): p is NonNullable<typeof p> => Boolean(p))
     .map((p) => {
       const prog = progressMap.get(p.id);
@@ -1161,8 +1128,8 @@ export async function getMaskedDeckState(userId: string) {
         title: p.title,
         url: p.url,
         difficulty: p.difficulty,
-        patternName: p.pattern.name,
-        patternSlug: p.pattern.slug,
+        patternName: p.patternName,
+        patternSlug: p.patternSlug,
         solvedAt: prog?.solvedAt?.toISOString() ?? null,
         solvedVia: prog?.solvedVia ?? null,
         timeSpentSec: prog?.timeSpentSec ?? null,

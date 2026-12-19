@@ -3,6 +3,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import {
   attachSessionCookie,
+  isAdminUser,
   normalizeAppUsername,
   verifyPassword,
 } from "@/lib/auth";
@@ -33,10 +34,11 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const adminCheck = await isAdminUser({ id: user.id, username: user.username });
     const res = NextResponse.json({
-      user: { id: user.id, username: user.username },
+      user: { id: user.id, username: user.username, isAdmin: adminCheck.allowed },
     });
-    attachSessionCookie(res, user.id);
+    attachSessionCookie(res, user.id, user.username, adminCheck.allowed);
     return res;
   } catch (err) {
     console.error("POST /api/auth/login failed:", err);

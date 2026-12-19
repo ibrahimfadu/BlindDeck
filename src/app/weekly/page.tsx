@@ -13,6 +13,7 @@ import {
 import { DifficultyBadge } from "@/components/DifficultyBadge";
 import { WeeklySlotsStrip } from "@/components/WeeklySlotsStrip";
 import { formatRelativeTime } from "@/lib/dates";
+import { getCached, setCached } from "@/lib/clientCache";
 import type { MaskedSlot } from "@/lib/types";
 
 interface PatternCov {
@@ -63,15 +64,19 @@ interface CycleData {
 }
 
 export default function WeeklyPage() {
-  const [cycles, setCycles] = useState<CycleData[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [cycles, setCycles] = useState<CycleData[]>(
+    () => getCached<CycleData[]>("weekly") ?? []
+  );
+  const [loading, setLoading] = useState(() => !getCached<CycleData[]>("weekly"));
   const [togglingId, setTogglingId] = useState<number | null>(null);
 
   const loadWeekly = useCallback(async () => {
     try {
       const res = await fetch("/api/weekly", { cache: "no-store" });
       const data = await res.json();
-      setCycles(data.cycles ?? []);
+      const next = data.cycles ?? [];
+      setCycles(next);
+      setCached("weekly", next);
     } finally {
       setLoading(false);
     }

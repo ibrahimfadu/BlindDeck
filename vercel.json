@@ -1,4 +1,5 @@
 {
   "framework": "nextjs",
+  "regions": ["iad1"],
   "buildCommand": "npx prisma generate && node scripts/db-setup.mjs && npx next build"
 }

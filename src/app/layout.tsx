@@ -26,12 +26,15 @@ export default async function RootLayout({
   children: React.ReactNode;
 }) {
   const user = await getSessionUser();
-  const adminCheck = await isAdminUser(user);
+  const showAdmin =
+    user?.isAdmin !== undefined
+      ? user.isAdmin
+      : (await isAdminUser(user)).allowed;
 
   return (
     <html lang="en" className="dark">
       <body className="min-h-screen bg-canvas text-ink antialiased">
-        <Navbar username={user?.username ?? null} isAdmin={adminCheck.allowed} />
+        <Navbar username={user?.username ?? null} isAdmin={showAdmin} />
         <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
           {children}
         </main>

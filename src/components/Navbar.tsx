@@ -12,6 +12,7 @@ import {
   LogOut,
   Shield,
 } from "lucide-react";
+import { invalidateCached } from "@/lib/clientCache";
 
 const NAV_ITEMS = [
   { href: "/", label: "Practice", icon: Shuffle },
@@ -32,6 +33,7 @@ export function Navbar({
   const router = useRouter();
 
   const handleLogout = async () => {
+    invalidateCached();
     await fetch("/api/auth/logout", { method: "POST" });
     router.push("/login");
     router.refresh();
@@ -66,6 +68,7 @@ export function Navbar({
               <Link
                 key={item.href}
                 href={item.href}
+                prefetch={true}
                 className={`flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition sm:px-3 sm:text-[13px] ${
                   isActive
                     ? "bg-elevated text-ink ring-1 ring-line"
@@ -80,6 +83,7 @@ export function Navbar({
           {isAdmin && (
             <Link
               href="/admin"
+              prefetch={true}
               className={`flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition sm:px-3 sm:text-[13px] ${
                 pathname.startsWith("/admin")
                   ? "bg-elevated text-ink ring-1 ring-line"

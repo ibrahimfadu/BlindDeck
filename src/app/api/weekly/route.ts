@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireApiUser } from "@/lib/auth";
+import { getCachedCatalog } from "@/lib/catalog";
 import { getOrCreateCurrentCycle } from "@/lib/deck";
 import { formatWeekLabel, isWeekPast } from "@/lib/dates";
 
@@ -12,41 +13,23 @@ export async function GET() {
     if (auth.errorResponse) return auth.errorResponse;
     const userId = auth.user.id;
 
-    await getOrCreateCurrentCycle(userId);
-
-    const [cycles, allPatterns, progressRows] = await Promise.all([
+    // Fetch catalog + cycles + progress in parallel (cuts round-trips dramatically)
+    const [catalog, , cycles, progressRows] = await Promise.all([
+      getCachedCatalog(),
+      getOrCreateCurrentCycle(userId),
       prisma.weeklyCycle.findMany({
         where: { userId },
         orderBy: { weekStart: "desc" },
         take: 12,
         include: {
-          slots: {
-            orderBy: { slotIndex: "asc" },
-            include: {
-              pattern: true,
-              problem: {
-                select: {
-                  id: true,
-                  leetcodeId: true,
-                  title: true,
-                  difficulty: true,
-                  url: true,
-                },
-              },
-            },
-          },
+          slots: { orderBy: { slotIndex: "asc" } },
         },
       }),
-      prisma.pattern.findMany({
-        orderBy: { sortOrder: "asc" },
-        include: { problems: { select: { id: true } } },
-      }),
-      prisma.userProblemProgress.findMany({
-        where: { userId },
-      }),
+      prisma.userProblemProgress.findMany({ where: { userId } }),
     ]);
 
     const progMap = new Map(progressRows.map((p) => [p.problemId, p]));
+    const allPatterns = catalog.patterns;
 
     const responseCycles = cycles.map((cycle) => {
       const isPast = isWeekPast(cycle.weekEnd);
@@ -60,27 +43,29 @@ export async function GET() {
         ? allPatterns.map((p) => {
             const slotsForPattern = cycle.slots.filter((s) => s.patternId === p.id);
             const completedForPattern = slotsForPattern.filter((s) => s.status === "completed");
+            const patProblems = catalog.problems.filter((pr) => pr.patternId === p.id);
             return {
               id: p.id,
               slug: p.slug,
               name: p.name,
               planned: slotsForPattern.length,
               completed: completedForPattern.length,
-              totalSolvedEver: p.problems.filter((pr) => {
+              totalSolvedEver: patProblems.filter((pr) => {
                 const st = progMap.get(pr.id)?.status;
                 return st === "solved" || st === "prior_solved";
               }).length,
-              totalInPattern: p.problems.length,
+              totalInPattern: patProblems.length,
               problems: completedForPattern
-                .filter((s) => s.problem)
-                .map((s) => {
-                  const prog = progMap.get(s.problem!.id);
+                .map((s) => (s.problemId ? catalog.problemById.get(s.problemId) : null))
+                .filter((pr): pr is NonNullable<typeof pr> => Boolean(pr))
+                .map((pr) => {
+                  const prog = progMap.get(pr.id);
                   return {
-                    id: s.problem!.id,
-                    leetcodeId: s.problem!.leetcodeId,
-                    title: s.problem!.title,
-                    difficulty: s.problem!.difficulty,
-                    url: s.problem!.url,
+                    id: pr.id,
+                    leetcodeId: pr.leetcodeId,
+                    title: pr.title,
+                    difficulty: pr.difficulty,
+                    url: pr.url,
                     solvedVia: prog?.solvedVia ?? null,
                     solvedAt: prog?.solvedAt?.toISOString() ?? null,
                   };
@@ -90,22 +75,26 @@ export async function GET() {
         : null;
 
       const completedProblems = cycle.slots
-        .filter((s) => s.status === "completed" && s.problem)
+        .filter((s) => s.status === "completed" && s.problemId !== null)
         .sort((a, b) => (b.completedAt?.getTime() ?? 0) - (a.completedAt?.getTime() ?? 0))
         .map((s) => {
-          const prog = progMap.get(s.problem!.id);
+          const pr = catalog.problemById.get(s.problemId as number);
+          const pat = catalog.patternById.get(s.patternId);
+          if (!pr || !pat) return null;
+          const prog = progMap.get(pr.id);
           return {
-            id: s.problem!.id,
-            leetcodeId: s.problem!.leetcodeId,
-            title: s.problem!.title,
-            difficulty: s.problem!.difficulty,
-            url: s.problem!.url,
-            patternName: s.pattern.name,
+            id: pr.id,
+            leetcodeId: pr.leetcodeId,
+            title: pr.title,
+            difficulty: pr.difficulty,
+            url: pr.url,
+            patternName: pat.name,
             solvedVia: prog?.solvedVia ?? null,
             completedAt: s.completedAt?.toISOString() ?? null,
             isBonus: s.isBonus,
           };
-        });
+        })
+        .filter((item): item is NonNullable<typeof item> => Boolean(item));
 
       return {
         id: cycle.id,

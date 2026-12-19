@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireApiUser } from "@/lib/auth";
-import { ensureCatalogSeeded } from "@/lib/catalog";
+import { getCachedCatalog } from "@/lib/catalog";
 
 export const dynamic = "force-dynamic";
 
@@ -9,7 +9,6 @@ export async function GET(req: NextRequest) {
   try {
     const auth = await requireApiUser();
     if (auth.errorResponse) return auth.errorResponse;
-    await ensureCatalogSeeded();
 
     const { searchParams } = new URL(req.url);
     const search = (searchParams.get("q") ?? "").trim().toLowerCase();
@@ -24,55 +23,51 @@ export async function GET(req: NextRequest) {
         ? ["prior_solved"]
         : ["solved", "prior_solved"];
 
-    const [progressRows, patterns] = await Promise.all([
+    const [catalog, progressRows] = await Promise.all([
+      getCachedCatalog(),
       prisma.userProblemProgress.findMany({
         where: {
           userId: auth.user.id,
           status: { in: statusList },
-          problem: {
-            ...(difficulty ? { difficulty } : {}),
-            ...(patternSlug ? { pattern: { slug: patternSlug } } : {}),
-          },
-        },
-        include: {
-          problem: {
-            include: { pattern: true },
-          },
         },
         orderBy: [{ solvedAt: "desc" }, { updatedAt: "desc" }],
       }),
-      prisma.pattern.findMany({
-        orderBy: { sortOrder: "asc" },
-        select: { slug: true, name: true },
-      }),
     ]);
 
-    const filtered = search
-      ? progressRows.filter(
-          (r) =>
-            r.problem.title.toLowerCase().includes(search) ||
-            String(r.problem.leetcodeId).includes(search) ||
-            r.problem.pattern.name.toLowerCase().includes(search)
-        )
-      : progressRows;
+    const items = progressRows
+      .map((r) => {
+        const prob = catalog.problemById.get(r.problemId);
+        if (!prob) return null;
+        if (difficulty && prob.difficulty !== difficulty) return null;
+        if (patternSlug && prob.patternSlug !== patternSlug) return null;
+        if (search) {
+          const hit =
+            prob.title.toLowerCase().includes(search) ||
+            String(prob.leetcodeId).includes(search) ||
+            prob.patternName.toLowerCase().includes(search);
+          if (!hit) return null;
+        }
+        return {
+          id: prob.id,
+          leetcodeId: prob.leetcodeId,
+          title: prob.title,
+          titleSlug: prob.titleSlug,
+          url: prob.url,
+          difficulty: prob.difficulty,
+          patternName: prob.patternName,
+          patternSlug: prob.patternSlug,
+          status: r.status,
+          solvedAt: r.solvedAt?.toISOString() ?? null,
+          solvedVia: r.solvedVia,
+          notes: r.notes ?? "",
+          timeSpentSec: r.timeSpentSec,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
 
     return NextResponse.json({
-      items: filtered.map((r) => ({
-        id: r.problem.id,
-        leetcodeId: r.problem.leetcodeId,
-        title: r.problem.title,
-        titleSlug: r.problem.titleSlug,
-        url: r.problem.url,
-        difficulty: r.problem.difficulty,
-        patternName: r.problem.pattern.name,
-        patternSlug: r.problem.pattern.slug,
-        status: r.status,
-        solvedAt: r.solvedAt?.toISOString() ?? null,
-        solvedVia: r.solvedVia,
-        notes: r.notes ?? "",
-        timeSpentSec: r.timeSpentSec,
-      })),
-      patterns,
+      items,
+      patterns: catalog.patterns.map((p) => ({ slug: p.slug, name: p.name })),
     });
   } catch (err) {
     console.error("GET /api/history failed:", err);

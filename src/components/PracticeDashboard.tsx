@@ -28,6 +28,7 @@ import type { DeckState, RequestedDifficulty, RevealedInfo } from "@/lib/types";
 import { DifficultyBadge } from "./DifficultyBadge";
 import { WeeklySlotsStrip } from "./WeeklySlotsStrip";
 import { formatDuration, formatRelativeTime } from "@/lib/dates";
+import { invalidateCached } from "@/lib/clientCache";
 
 export function PracticeDashboard({ initialState }: { initialState: DeckState }) {
   const [deck, setDeck] = useState<DeckState>(initialState);
@@ -96,6 +97,7 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
               data.sync.newlySolvedCount === 1 ? "" : "s"
             }.`,
           });
+          invalidateCached();
         } else if (!silent) {
           setSyncMessage({
             type: "info",
@@ -148,6 +150,7 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
       if (!deckRes.ok) throw new Error();
       const fresh = (await deckRes.json()) as DeckState;
       setDeck(fresh);
+      invalidateCached("settings");
       const sheetName =
         sheetSlug === "all"
           ? "All Sheets"
@@ -255,6 +258,7 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
       if (!res.ok) throw new Error(data.error);
       setDeck(data.deck);
       setRevealed(data.revealed);
+      invalidateCached();
       setTimerRunning(false);
       setShowCompleteForm(false);
       setNotes("");
