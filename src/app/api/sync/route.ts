@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireApiUser } from "@/lib/auth";
+import { checkRateLimit } from "@/lib/rateLimit";
 import { syncLeetCodeProfile } from "@/lib/leetcode";
 import { getMaskedDeckState } from "@/lib/deck";
 
@@ -29,6 +30,14 @@ export async function POST(req: NextRequest) {
   try {
     const auth = await requireApiUser();
     if (auth.errorResponse) return auth.errorResponse;
+
+    const rl = checkRateLimit(`sync:${auth.user.id}`, 1, 8_000);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: `Please wait ${rl.retryAfterSec}s before syncing again.` },
+        { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+      );
+    }
 
     const raw = await req.json().catch(() => undefined);
     const parsed = syncSchema.safeParse(raw);

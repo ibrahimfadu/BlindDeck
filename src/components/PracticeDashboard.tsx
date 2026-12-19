@@ -23,7 +23,9 @@ import {
   X,
   Target,
   Layers,
+  Lightbulb,
 } from "lucide-react";
+import { ProgressiveHintsPanel } from "./ProgressiveHintsPanel";
 import type { DeckState, RequestedDifficulty, RevealedInfo } from "@/lib/types";
 import { DifficultyBadge } from "./DifficultyBadge";
 import { WeeklySlotsStrip } from "./WeeklySlotsStrip";
@@ -39,6 +41,7 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
   } | null>(null);
   const [revealed, setRevealed] = useState<RevealedInfo | null>(null);
   const [showCompleteForm, setShowCompleteForm] = useState(false);
+  const [showHintsPanel, setShowHintsPanel] = useState(false);
   const [notes, setNotes] = useState("");
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [selectedDifficulty, setSelectedDifficulty] = useState<
@@ -59,6 +62,7 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
     setElapsedSec(0);
     setTimerRunning(false);
     setShowCompleteForm(false);
+    setShowHintsPanel(false);
     setNotes("");
   }, [activeProblemId]);
 
@@ -673,7 +677,27 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
                 <CheckCircle2 className="h-4 w-4" />
                 <span>Mark Solved</span>
               </button>
+
+              <button
+                onClick={() => setShowHintsPanel((v) => !v)}
+                className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-medium transition ${
+                  showHintsPanel
+                    ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                    : "border-line bg-canvas text-ink-muted hover:border-slate-600 hover:text-ink"
+                }`}
+              >
+                <Lightbulb className="h-4 w-4 text-amber-400" />
+                <span>{showHintsPanel ? "Hide Hints" : "Need a Hint?"}</span>
+              </button>
             </div>
+
+            {showHintsPanel && (
+              <ProgressiveHintsPanel
+                leetcodeId={activeCard.problem.leetcodeId}
+                title={activeCard.problem.title}
+                compact
+              />
+            )}
 
             {/* Optional Note Drawer before confirming manual solve */}
             {showCompleteForm && (

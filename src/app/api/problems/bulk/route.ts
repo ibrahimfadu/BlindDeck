@@ -27,7 +27,8 @@ export async function POST(req: NextRequest) {
     const tokens = parsed.data.input
       .split(/[\s,;\n\r]+/)
       .map((t) => t.trim())
-      .filter(Boolean);
+      .filter(Boolean)
+      .slice(0, 500);
 
     const ids: number[] = [];
     const slugs: string[] = [];

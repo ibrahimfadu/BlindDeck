@@ -23,18 +23,30 @@ function getSessionSecret(): string {
   return devEphemeralSecret;
 }
 
-export function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString("hex");
-  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
-  return `${salt}:${derived}`;
+function scryptAsync(password: string, salt: string, keylen: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, keylen, (err, derived) => {
+      if (err) reject(err);
+      else resolve(derived);
+    });
+  });
 }
 
-export function verifyPassword(password: string, storedHash: string): boolean {
+export async function hashPassword(password: string): Promise<string> {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = await scryptAsync(password, salt, 64);
+  return `${salt}:${derived.toString("hex")}`;
+}
+
+export async function verifyPassword(
+  password: string,
+  storedHash: string
+): Promise<boolean> {
   const parts = storedHash.split(":");
   if (parts.length !== 2) return false;
   const [salt, keyHex] = parts;
   if (!salt || !keyHex) return false;
-  const derived = crypto.scryptSync(password, salt, 64);
+  const derived = await scryptAsync(password, salt, 64);
   const stored = Buffer.from(keyHex, "hex");
   if (derived.length !== stored.length) return false;
   return crypto.timingSafeEqual(derived, stored);

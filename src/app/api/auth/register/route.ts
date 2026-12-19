@@ -1,5 +1,7 @@
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { ensureCatalogSeeded } from "@/lib/catalog";
 import {
@@ -8,6 +10,7 @@ import {
   isAdminUser,
   normalizeAppUsername,
 } from "@/lib/auth";
+import { checkRateLimit, getClientIp } from "@/lib/rateLimit";
 
 const registerSchema = z.object({
   username: z
@@ -20,10 +23,27 @@ const registerSchema = z.object({
     .string()
     .min(6, "Password must be at least 6 characters.")
     .max(100),
+  inviteCode: z.string().max(100).optional(),
 });
+
+function inviteCodeMatches(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided.trim(), "utf8");
+  const b = Buffer.from(expected.trim(), "utf8");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
 
 export async function POST(req: NextRequest) {
   try {
+    const ip = getClientIp(req);
+    const rl = checkRateLimit(`register:${ip}`, 5, 10 * 60_000);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: `Too many signup attempts. Please wait ${rl.retryAfterSec}s.` },
+        { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+      );
+    }
+
     await ensureCatalogSeeded();
 
     const raw = await req.json();
@@ -31,6 +51,15 @@ export async function POST(req: NextRequest) {
     if (!parsed.success) {
       const firstErr = parsed.error.issues[0]?.message ?? "Invalid input.";
       return NextResponse.json({ error: firstErr }, { status: 400 });
+    }
+
+    // Optional invite gate when INVITE_CODE is configured in Vercel env vars
+    const requiredInvite = process.env.INVITE_CODE?.trim();
+    if (requiredInvite && !inviteCodeMatches(parsed.data.inviteCode ?? "", requiredInvite)) {
+      return NextResponse.json(
+        { error: "Invalid or missing invite code." },
+        { status: 403 }
+      );
     }
 
     const username = normalizeAppUsername(parsed.data.username);
@@ -42,13 +71,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const passwordHash = await hashPassword(parsed.data.password);
     const user = await prisma.user.create({
       data: {
         username,
-        passwordHash: hashPassword(parsed.data.password),
+        passwordHash,
         settings: {
           create: {
             weeklyTarget: 18,
+            activeSheet: "all",
             hideDifficulty: true,
             rolloverMode: "rollover",
             difficultyMix: "balanced",
@@ -67,6 +98,15 @@ export async function POST(req: NextRequest) {
     attachSessionCookie(res, user.id, user.username, adminCheck.allowed);
     return res;
   } catch (err) {
+    if (
+      err instanceof Prisma.PrismaClientKnownRequestError &&
+      err.code === "P2002"
+    ) {
+      return NextResponse.json(
+        { error: "That username is already taken. Try signing in instead." },
+        { status: 409 }
+      );
+    }
     console.error("POST /api/auth/register failed:", err);
     return NextResponse.json(
       { error: "Could not create account. Check DATABASE_URL and SESSION_SECRET." },

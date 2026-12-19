@@ -11,11 +11,13 @@ import {
   EyeOff,
   LogOut,
   Shield,
+  Lightbulb,
 } from "lucide-react";
 import { invalidateCached } from "@/lib/clientCache";
 
 const NAV_ITEMS = [
   { href: "/", label: "Practice", icon: Shuffle },
+  { href: "/hints", label: "Hints", icon: Lightbulb },
   { href: "/weekly", label: "Weekly", icon: CalendarRange },
   { href: "/history", label: "History", icon: History },
   { href: "/pool", label: "Pool", icon: Database },

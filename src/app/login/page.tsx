@@ -97,7 +97,7 @@ export default function LoginPage() {
               autoCapitalize="none"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder="e.g. ibrahim"
+              placeholder="e.g. alex"
               className="w-full rounded-xl border border-line bg-canvas px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-dim focus:border-amber-500/50 focus:outline-none"
             />
           </div>

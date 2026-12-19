@@ -85,8 +85,12 @@ const SYNC_QUERY = `
 export function normalizeUsername(raw: string): string {
   const trimmed = raw.trim();
   const urlMatch = trimmed.match(/leetcode\.com\/(?:u\/)?([^/?#]+)/i);
-  if (urlMatch && urlMatch[1]) return urlMatch[1].trim();
-  return trimmed.replace(/^@/, "");
+  const candidate = (urlMatch && urlMatch[1] ? urlMatch[1].trim() : trimmed.replace(/^@/, ""));
+  // Strict handle check to avoid sending junk characters upstream
+  if (!/^[a-zA-Z0-9_-]{1,50}$/.test(candidate)) {
+    return "";
+  }
+  return candidate;
 }
 
 export async function syncLeetCodeProfile(

@@ -7,14 +7,24 @@ import {
   normalizeAppUsername,
   verifyPassword,
 } from "@/lib/auth";
+import { checkRateLimit, getClientIp } from "@/lib/rateLimit";
 
 const loginSchema = z.object({
-  username: z.string().trim().min(1),
-  password: z.string().min(1),
+  username: z.string().trim().min(1).max(64),
+  password: z.string().min(1).max(128),
 });
 
 export async function POST(req: NextRequest) {
   try {
+    const ip = getClientIp(req);
+    const rl = checkRateLimit(`login:${ip}`, 10, 60_000);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: `Too many sign-in attempts. Please wait ${rl.retryAfterSec}s.` },
+        { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+      );
+    }
+
     const raw = await req.json();
     const parsed = loginSchema.safeParse(raw);
     if (!parsed.success) {
@@ -27,7 +37,7 @@ export async function POST(req: NextRequest) {
     const username = normalizeAppUsername(parsed.data.username);
     const user = await prisma.user.findUnique({ where: { username } });
 
-    if (!user || !verifyPassword(parsed.data.password, user.passwordHash)) {
+    if (!user || !(await verifyPassword(parsed.data.password, user.passwordHash))) {
       return NextResponse.json(
         { error: "Invalid username or password." },
         { status: 401 }

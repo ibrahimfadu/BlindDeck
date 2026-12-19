@@ -102,7 +102,7 @@ export async function PATCH(req: NextRequest) {
       });
 
       if (cycle) {
-        const regularSlots = cycle.slots.filter((s) => !s.isBonus);
+        const regularSlots = cycle.slots.filter((s) => !s.isBonus && !s.isFocused);
         const currentTotal = regularSlots.length;
         const desiredTotal = parsed.data.weeklyTarget;
 
@@ -168,7 +168,7 @@ export async function PATCH(req: NextRequest) {
         }
 
         const refreshedCount = await prisma.weeklyDeckSlot.count({
-          where: { cycleId: cycle.id, isBonus: false },
+          where: { cycleId: cycle.id, isBonus: false, isFocused: false },
         });
         await prisma.weeklyCycle.update({
           where: { id: cycle.id },
