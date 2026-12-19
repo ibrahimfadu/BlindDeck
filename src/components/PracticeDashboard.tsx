@@ -21,6 +21,8 @@ import {
   AlertCircle,
   Trophy,
   X,
+  Target,
+  Layers,
 } from "lucide-react";
 import type { DeckState, RequestedDifficulty, RevealedInfo } from "@/lib/types";
 import { DifficultyBadge } from "./DifficultyBadge";
@@ -41,6 +43,10 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
   const [selectedDifficulty, setSelectedDifficulty] = useState<
     "any" | RequestedDifficulty
   >("any");
+  const [drawMode, setDrawMode] = useState<"blind" | "focus">("blind");
+  const [selectedPattern, setSelectedPattern] = useState<string>(
+    initialState.patterns[0]?.slug ?? "1d-dp"
+  );
 
   // Practice stopwatch
   const [timerRunning, setTimerRunning] = useState(false);
@@ -127,17 +133,50 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
     }
   }, [deck.stats, handleSync]);
 
-  const handleDraw = async (bonus = false) => {
+  const handleSheetChange = async (sheetSlug: string) => {
+    if (sheetSlug === deck.stats.activeSheet) return;
+    setLoadingAction("sheet");
+    setSyncMessage(null);
+    try {
+      const saveRes = await fetch("/api/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ activeSheet: sheetSlug }),
+      });
+      if (!saveRes.ok) throw new Error();
+      const deckRes = await fetch("/api/deck", { cache: "no-store" });
+      if (!deckRes.ok) throw new Error();
+      const fresh = (await deckRes.json()) as DeckState;
+      setDeck(fresh);
+      const sheetName =
+        sheetSlug === "all"
+          ? "All Sheets"
+          : fresh.sheets.find((s) => s.slug === sheetSlug)?.name ?? sheetSlug;
+      setSyncMessage({
+        type: "info",
+        text: `Active sheet switched to ${sheetName}.`,
+      });
+    } catch {
+      setSyncMessage({ type: "error", text: "Failed to switch active sheet." });
+    } finally {
+      setLoadingAction(null);
+    }
+  };
+
+  const handleDraw = async (bonus = false, overridePatternSlug?: string) => {
     setLoadingAction("draw");
     setRevealed(null);
     setSyncMessage(null);
+    const focusSlug =
+      overridePatternSlug ?? (drawMode === "focus" ? selectedPattern : undefined);
     try {
       const res = await fetch("/api/deck/draw", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          bonus,
+          bonus: focusSlug ? false : bonus,
           ...(selectedDifficulty !== "any" ? { difficulty: selectedDifficulty } : {}),
+          ...(focusSlug ? { patternSlug: focusSlug } : {}),
         }),
       });
       if (!res.ok) throw new Error();
@@ -148,6 +187,21 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
       }
     } catch {
       setSyncMessage({ type: "error", text: "Failed to draw the next problem." });
+    } finally {
+      setLoadingAction(null);
+    }
+  };
+
+  const handleDismissFocused = async () => {
+    setLoadingAction("dismiss");
+    setSyncMessage(null);
+    try {
+      const res = await fetch("/api/deck/dismiss", { method: "POST" });
+      if (!res.ok) throw new Error();
+      const data = (await res.json()) as DeckState;
+      setDeck(data);
+    } catch {
+      setSyncMessage({ type: "error", text: "Could not switch back to Blind Deck." });
     } finally {
       setLoadingAction(null);
     }
@@ -171,7 +225,9 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
         type: "info",
         text:
           data.notice ??
-          "Swapped — that hidden pattern stays shuffled into this week's deck.",
+          (deck.activeCard?.isFocused
+            ? "Swapped to another problem in this same pattern."
+            : "Swapped — that hidden pattern stays shuffled into this week's deck."),
       });
     } catch {
       setSyncMessage({ type: "error", text: "Failed to swap problem." });
@@ -343,7 +399,9 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
 
         <div className="rounded-xl border border-line bg-surface p-3.5">
           <p className="text-[11px] font-medium uppercase tracking-wider text-ink-dim">
-            NeetCode 150
+            {stats.activeSheet === "all"
+              ? "All Sheets"
+              : deck.sheets.find((s) => s.slug === stats.activeSheet)?.name ?? "Active Sheet"}
           </p>
           <div className="mt-1 flex items-baseline gap-1.5">
             <span className="font-mono text-xl font-semibold text-ink">
@@ -359,6 +417,51 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
             </p>
           )}
         </div>
+      </div>
+
+      {/* Sheet Switcher Pills */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+        <span className="mr-1 inline-flex shrink-0 items-center gap-1 text-[11px] font-medium uppercase tracking-wider text-ink-dim">
+          <Layers className="h-3.5 w-3.5 text-amber-400" />
+          Sheet
+        </span>
+        <button
+          type="button"
+          disabled={loadingAction === "sheet"}
+          onClick={() => handleSheetChange("all")}
+          className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+            stats.activeSheet === "all"
+              ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+              : "border-line bg-surface text-ink-muted hover:text-ink"
+          }`}
+        >
+          <span>All</span>
+          <span className="ml-1.5 font-mono text-[10px] opacity-75">
+            {stats.catalogDoneCount}/{stats.catalogTotalCount}
+          </span>
+        </button>
+        {deck.sheets.map((sheet) => {
+          const active = stats.activeSheet === sheet.slug;
+          const done = sheet.solved + sheet.priorSolved;
+          return (
+            <button
+              key={sheet.slug}
+              type="button"
+              disabled={loadingAction === "sheet"}
+              onClick={() => handleSheetChange(sheet.slug)}
+              className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                active
+                  ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                  : "border-line bg-surface text-ink-muted hover:text-ink"
+              }`}
+            >
+              <span>{sheet.name}</span>
+              <span className="ml-1.5 font-mono text-[10px] opacity-75">
+                {done}/{sheet.total}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
       {/* Sync / Action feedback banner */}
@@ -434,10 +537,12 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
               <Trophy className="h-6 w-6" />
             </div>
             <h2 className="mt-4 text-xl font-semibold text-ink">
-              You finished all 150 problems!
+              {stats.activeSheet === "all"
+                ? "You finished every problem!"
+                : "Sheet complete!"}
             </h2>
             <p className="mt-2 max-w-md text-sm text-ink-muted">
-              Every problem in the NeetCode 150 pool is completed. Head to Pool if you want to reset any problems for another pass.
+              Switch to another sheet above or head to Pool to reset any problems for another pass.
             </p>
             <Link
               href="/pool"
@@ -449,23 +554,41 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
           </div>
         ) : activeCard ? (
           <div className="space-y-6">
-            {/* Top metadata badges — ZERO pattern leak! */}
+            {/* Top metadata badges — ZERO pattern leak on blind cards! */}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
-                {activeCard.isBonus && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/15 px-2.5 py-0.5 text-[11px] font-medium text-indigo-300 ring-1 ring-indigo-500/30">
-                    <Sparkles className="h-3 w-3" />
-                    Bonus Card
+                {activeCard.isFocused && activeCard.focusedPatternName ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-medium text-sky-300 ring-1 ring-sky-500/30">
+                    <Target className="h-3 w-3" />
+                    Focus: {activeCard.focusedPatternName}
                   </span>
+                ) : (
+                  <>
+                    {activeCard.isBonus && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/15 px-2.5 py-0.5 text-[11px] font-medium text-indigo-300 ring-1 ring-indigo-500/30">
+                        <Sparkles className="h-3 w-3" />
+                        Bonus Card
+                      </span>
+                    )}
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-medium text-amber-300 ring-1 ring-amber-500/25">
+                      <EyeOff className="h-3 w-3" />
+                      Pattern hidden
+                    </span>
+                  </>
                 )}
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-medium text-amber-300 ring-1 ring-amber-500/25">
-                  <EyeOff className="h-3 w-3" />
-                  Pattern hidden
-                </span>
                 <DifficultyBadge
                   difficulty={activeCard.problem.difficulty}
                   hidden={activeCard.problem.difficultyHidden}
                 />
+                {activeCard.isFocused && (
+                  <button
+                    onClick={handleDismissFocused}
+                    disabled={loadingAction !== null}
+                    className="rounded-full border border-line bg-canvas px-2.5 py-0.5 text-[11px] text-ink-dim transition hover:text-ink"
+                  >
+                    Exit Focus
+                  </button>
+                )}
               </div>
 
               {/* Compact Stopwatch */}
@@ -644,28 +767,86 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
             </div>
           </div>
         ) : (
-          <div className="flex flex-col items-center py-8 text-center">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-400 ring-1 ring-amber-500/30">
-              {week.isTargetMet ? (
-                <Sparkles className="h-6 w-6" />
-              ) : (
-                <Shuffle className="h-6 w-6" />
-              )}
+          <div className="flex flex-col items-center py-6 text-center">
+            {/* Mode Switcher: Blind Deck vs Focus Pattern */}
+            <div className="mb-6 inline-flex rounded-xl border border-line bg-canvas p-1">
+              <button
+                type="button"
+                onClick={() => setDrawMode("blind")}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${
+                  drawMode === "blind"
+                    ? "bg-elevated text-ink ring-1 ring-line"
+                    : "text-ink-muted hover:text-ink"
+                }`}
+              >
+                <EyeOff className="h-3.5 w-3.5 text-amber-400" />
+                <span>Blind Deck</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrawMode("focus")}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${
+                  drawMode === "focus"
+                    ? "bg-elevated text-ink ring-1 ring-line"
+                    : "text-ink-muted hover:text-ink"
+                }`}
+              >
+                <Target className="h-3.5 w-3.5 text-sky-400" />
+                <span>Focus Pattern</span>
+              </button>
             </div>
-            <h2 className="mt-4 text-xl font-semibold text-ink">
-              {week.isTargetMet
-                ? "Weekly target complete!"
-                : "Ready for your next blind card?"}
-            </h2>
-            <p className="mt-2 max-w-md text-sm text-ink-muted">
-              {week.isTargetMet
-                ? "You covered every planned slot this week. Keep going with balanced bonus problems whenever you have energy — still blind, no repeats."
-                : `${week.remainingCount} hidden slot${
-                    week.remainingCount === 1 ? "" : "s"
-                  } left in this week's shuffled deck. Draw whenever you're ready to practice.`}
-            </p>
 
-            {/* Per-draw difficulty selector (keeps patterns hidden!) */}
+            {drawMode === "focus" ? (
+              <>
+                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-sky-500/15 text-sky-400 ring-1 ring-sky-500/30">
+                  <Target className="h-6 w-6" />
+                </div>
+                <h2 className="mt-4 text-xl font-semibold text-ink">
+                  Target a specific pattern
+                </h2>
+                <p className="mt-1.5 max-w-md text-sm text-ink-muted">
+                  Want to drill DP, Graphs, or Trees directly? Pick a pattern below — your shuffled blind weekly deck stays untouched.
+                </p>
+
+                <div className="mt-5 w-full max-w-sm">
+                  <select
+                    value={selectedPattern}
+                    onChange={(e) => setSelectedPattern(e.target.value)}
+                    className="w-full rounded-xl border border-line bg-canvas px-3.5 py-2.5 text-sm text-ink focus:border-sky-500/50 focus:outline-none"
+                  >
+                    {deck.patterns.map((pat) => (
+                      <option key={pat.slug} value={pat.slug}>
+                        {pat.name} ({pat.unsolvedInSheet} left in sheet)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-400 ring-1 ring-amber-500/30">
+                  {week.isTargetMet ? (
+                    <Sparkles className="h-6 w-6" />
+                  ) : (
+                    <Shuffle className="h-6 w-6" />
+                  )}
+                </div>
+                <h2 className="mt-4 text-xl font-semibold text-ink">
+                  {week.isTargetMet
+                    ? "Weekly target complete!"
+                    : "Ready for your next blind card?"}
+                </h2>
+                <p className="mt-1.5 max-w-md text-sm text-ink-muted">
+                  {week.isTargetMet
+                    ? "You covered every planned slot this week. Keep going with balanced bonus problems — still blind, no repeats."
+                    : `${week.remainingCount} hidden slot${
+                        week.remainingCount === 1 ? "" : "s"
+                      } left in this week's shuffled deck. Draw whenever you're ready to practice.`}
+                </p>
+              </>
+            )}
+
+            {/* Per-draw difficulty selector */}
             <div className="mt-5 flex flex-col items-center gap-2">
               <div className="inline-flex flex-wrap items-center justify-center gap-1 rounded-xl border border-line bg-canvas p-1">
                 {(["any", "Easy", "Medium", "Hard"] as const).map((opt) => {
@@ -700,7 +881,9 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
                 })}
               </div>
               <p className="text-[11px] text-ink-dim">
-                {selectedDifficulty === "any"
+                {drawMode === "focus"
+                  ? "No repeats — also credits a matching slot this week if solved."
+                  : selectedDifficulty === "any"
                   ? "Uses your saved Settings mix — pattern stays hidden."
                   : `Pulls an unsolved ${selectedDifficulty} from a balanced hidden pattern this week.`}
               </p>
@@ -709,12 +892,25 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
             <button
               onClick={() => handleDraw(week.isTargetMet)}
               disabled={loadingAction === "draw"}
-              className="mt-5 inline-flex items-center gap-2 rounded-xl bg-amber-500 px-6 py-3 text-sm font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-60"
+              className={`mt-5 inline-flex items-center gap-2 rounded-xl px-6 py-3 text-sm font-semibold text-zinc-950 transition disabled:opacity-60 ${
+                drawMode === "focus"
+                  ? "bg-sky-400 hover:bg-sky-300"
+                  : "bg-amber-500 hover:bg-amber-400"
+              }`}
             >
-              <Shuffle className="h-4 w-4" />
+              {drawMode === "focus" ? (
+                <Target className="h-4 w-4" />
+              ) : (
+                <Shuffle className="h-4 w-4" />
+              )}
               <span>
                 {loadingAction === "draw"
                   ? "Drawing..."
+                  : drawMode === "focus"
+                  ? `Practice ${
+                      deck.patterns.find((p) => p.slug === selectedPattern)?.name ??
+                      "Pattern"
+                    }`
                   : week.isTargetMet
                   ? selectedDifficulty === "any"
                     ? "Draw Bonus Problem"

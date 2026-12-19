@@ -22,6 +22,7 @@ type DifficultyMixOption =
 interface SettingsData {
   leetcodeUsername: string | null;
   weeklyTarget: number;
+  activeSheet: "all" | "neetcode-150" | "striver-sde" | "blind-75" | "grind-75";
   hideDifficulty: boolean;
   rolloverMode: "rollover" | "fresh";
   difficultyMix: DifficultyMixOption;
@@ -50,6 +51,9 @@ export default function SettingsPage() {
   const [logs, setLogs] = useState<SyncLogRow[]>([]);
   const [username, setUsername] = useState("");
   const [weeklyTarget, setWeeklyTarget] = useState(18);
+  const [activeSheet, setActiveSheet] = useState<
+    "all" | "neetcode-150" | "striver-sde" | "blind-75" | "grind-75"
+  >("all");
   const [hideDifficulty, setHideDifficulty] = useState(true);
   const [autoSyncOnLoad, setAutoSyncOnLoad] = useState(true);
   const [rolloverMode, setRolloverMode] = useState<"rollover" | "fresh">("rollover");
@@ -72,6 +76,7 @@ export default function SettingsPage() {
     setLogs(data.recentLogs ?? []);
     setUsername(s.leetcodeUsername ?? "");
     setWeeklyTarget(s.weeklyTarget);
+    setActiveSheet(s.activeSheet ?? "all");
     setHideDifficulty(s.hideDifficulty);
     setAutoSyncOnLoad(s.autoSyncOnLoad);
     setRolloverMode(s.rolloverMode);
@@ -92,6 +97,7 @@ export default function SettingsPage() {
         body: JSON.stringify({
           leetcodeUsername: username.trim() || null,
           weeklyTarget,
+          activeSheet,
           hideDifficulty,
           autoSyncOnLoad,
           rolloverMode,
@@ -310,7 +316,33 @@ export default function SettingsPage() {
           />
         </label>
 
-        <div className="grid grid-cols-1 gap-4 border-t border-line pt-4 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 border-t border-line pt-4 sm:grid-cols-3">
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-ink-muted">
+              Active Sheet
+            </label>
+            <select
+              value={activeSheet}
+              onChange={(e) =>
+                setActiveSheet(
+                  e.target.value as
+                    | "all"
+                    | "neetcode-150"
+                    | "striver-sde"
+                    | "blind-75"
+                    | "grind-75"
+                )
+              }
+              className="w-full rounded-xl border border-line bg-canvas px-3 py-2 text-sm text-ink focus:border-amber-500/50 focus:outline-none"
+            >
+              <option value="all">All Sheets (219 unique)</option>
+              <option value="neetcode-150">NeetCode 150 (150)</option>
+              <option value="striver-sde">Striver SDE Sheet (119)</option>
+              <option value="blind-75">Blind 75 (75)</option>
+              <option value="grind-75">Grind 75 (75)</option>
+            </select>
+          </div>
+
           <div className="space-y-1.5">
             <label className="text-xs font-medium text-ink-muted">
               Difficulty Mix

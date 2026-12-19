@@ -25,6 +25,7 @@ model UserSettings {
   user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   leetcodeUsername String?
   weeklyTarget     Int       @default(18)
+  activeSheet      String    @default("all") // "all" | "neetcode-150" | "blind-75" | "striver-sde" | "grind-75"
   hideDifficulty   Boolean   @default(true)
   rolloverMode     String    @default("rollover") // "rollover" | "fresh"
   difficultyMix    String    @default("balanced") // "balanced" | "easy_focus" | "medium_focus" | "no_hard" | "easy_only" | "medium_only" | "hard_only"
@@ -60,10 +61,29 @@ model Problem {
   pattern       Pattern               @relation(fields: [patternId], references: [id])
   url           String
   isNeetCode150 Boolean               @default(true)
+  sheets        ProblemSheet[]
   progress      UserProblemProgress[]
   deckSlots     WeeklyDeckSlot[]
   createdAt     DateTime              @default(now())
   updatedAt     DateTime              @updatedAt
+}
+
+model Sheet {
+  id          Int            @id @default(autoincrement())
+  slug        String         @unique
+  name        String
+  description String
+  sortOrder   Int
+  problems    ProblemSheet[]
+}
+
+model ProblemSheet {
+  problemId Int
+  problem   Problem @relation(fields: [problemId], references: [id], onDelete: Cascade)
+  sheetId   Int
+  sheet     Sheet   @relation(fields: [sheetId], references: [id], onDelete: Cascade)
+
+  @@id([problemId, sheetId])
 }
 
 model UserProblemProgress {
@@ -112,6 +132,7 @@ model WeeklyDeckSlot {
   problem     Problem?    @relation(fields: [problemId], references: [id])
   status      String      @default("pending") // "pending" | "active" | "completed" | "skipped"
   isBonus     Boolean     @default(false)
+  isFocused   Boolean     @default(false)
   assignedAt  DateTime?
   completedAt DateTime?
 

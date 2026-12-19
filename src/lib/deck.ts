@@ -56,6 +56,17 @@ function declusterAdjacent(patternIds: number[]): number[] {
   return arr;
 }
 
+function sheetFilterWhere(activeSheet: string) {
+  if (!activeSheet || activeSheet === "all") return {};
+  return {
+    sheets: {
+      some: {
+        sheet: { slug: activeSheet },
+      },
+    },
+  };
+}
+
 export async function getOrCreateSettings(userId: string) {
   return prisma.userSettings.upsert({
     where: { userId },
@@ -63,6 +74,7 @@ export async function getOrCreateSettings(userId: string) {
     create: {
       userId,
       weeklyTarget: 18,
+      activeSheet: "all",
       hideDifficulty: true,
       rolloverMode: "rollover",
       difficultyMix: "balanced",
@@ -81,12 +93,14 @@ async function getProgressMapForUser(userId: string) {
 async function getPatternIdsWithDifficulty(
   userId: string,
   difficulty: RequestedDifficulty,
+  activeSheet: string,
   excludeProblemIds: number[] = []
 ): Promise<Set<number>> {
   const [problems, progressRows] = await Promise.all([
     prisma.problem.findMany({
       where: {
         difficulty,
+        ...sheetFilterWhere(activeSheet),
         ...(excludeProblemIds.length > 0 ? { id: { notIn: excludeProblemIds } } : {}),
       },
       select: { id: true, patternId: true },
@@ -133,7 +147,12 @@ export async function getOrCreateCurrentCycle(userId: string) {
 
   const [patterns, doneRows] = await Promise.all([
     prisma.pattern.findMany({
-      include: { problems: { select: { id: true } } },
+      include: {
+        problems: {
+          where: sheetFilterWhere(settings.activeSheet),
+          select: { id: true },
+        },
+      },
       orderBy: { sortOrder: "asc" },
     }),
     prisma.userProblemProgress.findMany({
@@ -162,7 +181,7 @@ export async function getOrCreateCurrentCycle(userId: string) {
   if (prevCycle) {
     for (const s of prevCycle.slots) {
       if (s.status === "completed") coveredLastWeek.add(s.patternId);
-      else missedLastWeek.add(s.patternId);
+      else if (!s.isFocused) missedLastWeek.add(s.patternId);
     }
   }
 
@@ -217,6 +236,7 @@ export async function getOrCreateCurrentCycle(userId: string) {
           patternId,
           status: "pending",
           isBonus: false,
+          isFocused: false,
         })),
       },
     },
@@ -232,6 +252,7 @@ async function pickProblemForPattern(
   userId: string,
   patternId: number,
   difficultyMix: string,
+  activeSheet: string,
   excludeProblemIds: number[] = [],
   preferredDifficulty?: RequestedDifficulty
 ) {
@@ -239,6 +260,7 @@ async function pickProblemForPattern(
     prisma.problem.findMany({
       where: {
         patternId,
+        ...sheetFilterWhere(activeSheet),
         ...(excludeProblemIds.length > 0 ? { id: { notIn: excludeProblemIds } } : {}),
       },
     }),
@@ -295,17 +317,24 @@ async function pickProblemForPattern(
 
 async function pickBalancedFallbackPatternId(
   userId: string,
-  existingSlots: Array<{ patternId: number }>,
+  existingSlots: Array<{ patternId: number; isFocused: boolean }>,
+  activeSheet: string,
   preferredDifficulty?: RequestedDifficulty
 ) {
   const counts = new Map<number, number>();
   for (const s of existingSlots) {
+    if (s.isFocused) continue;
     counts.set(s.patternId, (counts.get(s.patternId) ?? 0) + 1);
   }
 
   const [patterns, doneRows] = await Promise.all([
     prisma.pattern.findMany({
-      include: { problems: { select: { id: true, difficulty: true } } },
+      include: {
+        problems: {
+          where: sheetFilterWhere(activeSheet),
+          select: { id: true, difficulty: true },
+        },
+      },
     }),
     prisma.userProblemProgress.findMany({
       where: { userId, status: { in: ["solved", "prior_solved"] } },
@@ -336,14 +365,22 @@ async function pickBalancedFallbackPatternId(
   return tied[crypto.randomInt(0, tied.length)].id;
 }
 
+/**
+ * Draws the next problem card:
+ * - If `patternSlug` is provided -> Focus Pattern mode (draws directly from that pattern without spoiling the blind deck).
+ * - Otherwise -> Blind Weekly Deck mode (pattern hidden, balanced across the week).
+ */
 export async function drawNextProblem(
   userId: string,
   forceBonus = false,
-  preferredDifficulty?: RequestedDifficulty
+  preferredDifficulty?: RequestedDifficulty,
+  patternSlug?: string
 ) {
   const { cycle, settings } = await getOrCreateCurrentCycle(userId);
   const desiredDiff = preferredDifficulty ?? strictDifficultyFromMix(settings.difficultyMix);
+  const activeSheet = settings.activeSheet || "all";
 
+  // Check existing active card
   const activeSlot = cycle.slots.find((s) => s.status === "active");
   if (activeSlot && activeSlot.problemId) {
     const progress = await prisma.userProblemProgress.findUnique({
@@ -354,17 +391,95 @@ export async function drawNextProblem(
     }
     await prisma.weeklyDeckSlot.update({
       where: { id: activeSlot.id },
-      data: {
-        status: "completed",
-        completedAt: progress.solvedAt ?? new Date(),
-      },
+      data: { status: "completed", completedAt: progress.solvedAt ?? new Date() },
     });
     activeSlot.status = "completed";
   }
 
   let notice: string | null = null;
+
+  // === FOCUS PATTERN MODE ===
+  if (patternSlug) {
+    const pattern = await prisma.pattern.findUnique({ where: { slug: patternSlug } });
+    if (!pattern) {
+      throw new Error("Pattern not found.");
+    }
+
+    let chosenProblem = await pickProblemForPattern(
+      userId,
+      pattern.id,
+      settings.difficultyMix,
+      activeSheet,
+      [],
+      preferredDifficulty
+    );
+    let usedSheet = activeSheet;
+
+    // If the active sheet ran dry for this pattern, check across all sheets automatically!
+    if (!chosenProblem && activeSheet !== "all") {
+      chosenProblem = await pickProblemForPattern(
+        userId,
+        pattern.id,
+        settings.difficultyMix,
+        "all",
+        [],
+        preferredDifficulty
+      );
+      if (chosenProblem) {
+        usedSheet = "all";
+        notice = `No unsolved ${pattern.name} problems left in your active sheet — pulled one from the full catalog.`;
+      }
+    }
+
+    if (!chosenProblem) {
+      const state = await getMaskedDeckState(userId);
+      return {
+        ...state,
+        notice: `All ${pattern.name} problems are already solved! Pick another pattern or re-queue one from History.`,
+      };
+    }
+
+    if (desiredDiff && chosenProblem.difficulty !== desiredDiff) {
+      notice = `No unsolved ${desiredDiff} ${pattern.name} problems left${
+        usedSheet === "all" ? "" : " in this sheet"
+      } — drew ${chosenProblem.difficulty} instead.`;
+    }
+
+    const nextIndex = cycle.slots.length > 0 ? Math.max(...cycle.slots.map((s) => s.slotIndex)) + 1 : 0;
+    const now = new Date();
+
+    await prisma.$transaction([
+      prisma.weeklyDeckSlot.create({
+        data: {
+          cycleId: cycle.id,
+          slotIndex: nextIndex,
+          patternId: pattern.id,
+          problemId: chosenProblem.id,
+          status: "active",
+          isBonus: false,
+          isFocused: true,
+          assignedAt: now,
+        },
+      }),
+      prisma.userProblemProgress.upsert({
+        where: { userId_problemId: { userId, problemId: chosenProblem.id } },
+        update: { lastShownAt: now },
+        create: {
+          userId,
+          problemId: chosenProblem.id,
+          status: "unsolved",
+          lastShownAt: now,
+        },
+      }),
+    ]);
+
+    const state = await getMaskedDeckState(userId);
+    return { ...state, notice };
+  }
+
+  // === BLIND WEEKLY DECK MODE ===
   const pendingSlots = !forceBonus
-    ? cycle.slots.filter((s) => s.status === "pending")
+    ? cycle.slots.filter((s) => s.status === "pending" && !s.isFocused)
     : [];
 
   if (pendingSlots.length > 0) {
@@ -373,7 +488,11 @@ export async function drawNextProblem(
     let swapTarget: (typeof pendingSlots)[number] | undefined;
 
     if (desiredDiff) {
-      const eligiblePatterns = await getPatternIdsWithDifficulty(userId, desiredDiff);
+      const eligiblePatterns = await getPatternIdsWithDifficulty(
+        userId,
+        desiredDiff,
+        activeSheet
+      );
       if (!eligiblePatterns.has(firstSlot.patternId)) {
         const matchingPending = pendingSlots
           .slice(1)
@@ -391,19 +510,35 @@ export async function drawNextProblem(
       userId,
       finalPatternId,
       settings.difficultyMix,
+      activeSheet,
       [],
       preferredDifficulty
     );
 
     if (!chosenProblem) {
-      const fallbackId = await pickBalancedFallbackPatternId(userId, cycle.slots, desiredDiff);
-      if (!fallbackId) return getMaskedDeckState(userId);
+      const fallbackId = await pickBalancedFallbackPatternId(
+        userId,
+        cycle.slots,
+        activeSheet,
+        desiredDiff
+      );
+      if (!fallbackId) {
+        const state = await getMaskedDeckState(userId);
+        return {
+          ...state,
+          notice:
+            activeSheet !== "all"
+              ? "You finished every problem in your active sheet! Switch sheets to keep going."
+              : null,
+        };
+      }
       finalPatternId = fallbackId;
       swapTarget = undefined;
       chosenProblem = await pickProblemForPattern(
         userId,
         finalPatternId,
         settings.difficultyMix,
+        activeSheet,
         [],
         preferredDifficulty
       );
@@ -452,20 +587,27 @@ export async function drawNextProblem(
     return { ...state, notice };
   }
 
-  const fallbackPatternId = await pickBalancedFallbackPatternId(userId, cycle.slots, desiredDiff);
+  // Bonus card draw
+  const fallbackPatternId = await pickBalancedFallbackPatternId(
+    userId,
+    cycle.slots,
+    activeSheet,
+    desiredDiff
+  );
   if (!fallbackPatternId) return getMaskedDeckState(userId);
 
   const chosenProblem = await pickProblemForPattern(
     userId,
     fallbackPatternId,
     settings.difficultyMix,
+    activeSheet,
     [],
     preferredDifficulty
   );
   if (!chosenProblem) return getMaskedDeckState(userId);
 
   if (desiredDiff && chosenProblem.difficulty !== desiredDiff) {
-    notice = `No unsolved ${desiredDiff} problems left in the pool — drew ${chosenProblem.difficulty} instead.`;
+    notice = `No unsolved ${desiredDiff} problems left in this sheet — drew ${chosenProblem.difficulty} instead.`;
   }
 
   const nextIndex = cycle.slots.length > 0 ? Math.max(...cycle.slots.map((s) => s.slotIndex)) + 1 : 0;
@@ -480,6 +622,7 @@ export async function drawNextProblem(
         problemId: chosenProblem.id,
         status: "active",
         isBonus: true,
+        isFocused: false,
         assignedAt: now,
       },
     }),
@@ -505,6 +648,7 @@ export async function skipActiveProblem(
 ) {
   const { cycle, settings } = await getOrCreateCurrentCycle(userId);
   const desiredDiff = preferredDifficulty ?? strictDifficultyFromMix(settings.difficultyMix);
+  const activeSheet = settings.activeSheet || "all";
   const activeSlot = cycle.slots.find((s) => s.status === "active");
 
   if (!activeSlot) {
@@ -525,10 +669,50 @@ export async function skipActiveProblem(
     });
   }
 
-  const pendingOthers = cycle.slots.filter(
-    (s) => s.status === "pending" && s.id !== activeSlot.id
-  );
   let notice: string | null = null;
+
+  // For focused pattern cards: swap within the SAME chosen pattern!
+  if (activeSlot.isFocused) {
+    const alternative = await pickProblemForPattern(
+      userId,
+      activeSlot.patternId,
+      settings.difficultyMix,
+      activeSheet,
+      skippedProblemId ? [skippedProblemId] : [],
+      preferredDifficulty
+    );
+    if (alternative) {
+      const now = new Date();
+      await prisma.$transaction([
+        prisma.weeklyDeckSlot.update({
+          where: { id: activeSlot.id },
+          data: { problemId: alternative.id, assignedAt: now },
+        }),
+        prisma.userProblemProgress.upsert({
+          where: { userId_problemId: { userId, problemId: alternative.id } },
+          update: { lastShownAt: now },
+          create: {
+            userId,
+            problemId: alternative.id,
+            status: "unsolved",
+            lastShownAt: now,
+          },
+        }),
+      ]);
+      if (desiredDiff && alternative.difficulty !== desiredDiff) {
+        notice = `No other unsolved ${desiredDiff} problems left in this pattern — swapped for ${alternative.difficulty}.`;
+      }
+    } else {
+      notice = "No other unsolved problems left in this pattern and sheet.";
+    }
+    const state = await getMaskedDeckState(userId);
+    return { ...state, notice };
+  }
+
+  // For blind weekly cards: push pattern later & swap
+  const pendingOthers = cycle.slots.filter(
+    (s) => s.status === "pending" && !s.isFocused && s.id !== activeSlot.id
+  );
 
   if (pendingOthers.length > 0) {
     const diffPatternSlots = pendingOthers.filter((s) => s.patternId !== activeSlot.patternId);
@@ -538,6 +722,7 @@ export async function skipActiveProblem(
       const eligiblePatterns = await getPatternIdsWithDifficulty(
         userId,
         desiredDiff,
+        activeSheet,
         skippedProblemId ? [skippedProblemId] : []
       );
       const matchingDiffPool = swapPool.filter((s) => eligiblePatterns.has(s.patternId));
@@ -553,6 +738,7 @@ export async function skipActiveProblem(
       userId,
       swapWith.patternId,
       settings.difficultyMix,
+      activeSheet,
       skippedProblemId ? [skippedProblemId] : [],
       preferredDifficulty
     );
@@ -597,6 +783,7 @@ export async function skipActiveProblem(
     userId,
     activeSlot.patternId,
     settings.difficultyMix,
+    activeSheet,
     skippedProblemId ? [skippedProblemId] : [],
     preferredDifficulty
   );
@@ -623,6 +810,19 @@ export async function skipActiveProblem(
 
   const state = await getMaskedDeckState(userId);
   return { ...state, notice };
+}
+
+/**
+ * Releases an active focused pattern card back so the user can return to Blind Deck mode
+ * without leaving any card stuck open.
+ */
+export async function dismissFocusedActiveCard(userId: string) {
+  const { cycle } = await getOrCreateCurrentCycle(userId);
+  const activeSlot = cycle.slots.find((s) => s.status === "active" && s.isFocused);
+  if (activeSlot) {
+    await prisma.weeklyDeckSlot.delete({ where: { id: activeSlot.id } });
+  }
+  return getMaskedDeckState(userId);
 }
 
 export async function completeProblem(
@@ -674,20 +874,45 @@ export async function completeProblem(
 
   if (activeSlot) {
     if (asPrior) {
-      await prisma.weeklyDeckSlot.update({
-        where: { id: activeSlot.id },
-        data: { status: "pending", problemId: null, assignedAt: null },
-      });
-      await drawNextProblem(userId, activeSlot.isBonus);
+      if (activeSlot.isFocused) {
+        const focusedPattern = await prisma.pattern.findUnique({
+          where: { id: activeSlot.patternId },
+        });
+        await prisma.weeklyDeckSlot.delete({ where: { id: activeSlot.id } });
+        await drawNextProblem(userId, false, undefined, focusedPattern?.slug);
+      } else {
+        await prisma.weeklyDeckSlot.update({
+          where: { id: activeSlot.id },
+          data: { status: "pending", problemId: null, assignedAt: null },
+        });
+        await drawNextProblem(userId, activeSlot.isBonus);
+      }
     } else {
       await prisma.weeklyDeckSlot.update({
         where: { id: activeSlot.id },
         data: { status: "completed", completedAt: now },
       });
+      // If solved via Focus Pattern, silently credit a matching pending blind slot too if one exists
+      if (activeSlot.isFocused) {
+        const matchingPending = cycle.slots.find(
+          (s) => s.status === "pending" && !s.isFocused && s.patternId === problem.patternId
+        );
+        if (matchingPending) {
+          await prisma.weeklyDeckSlot.update({
+            where: { id: matchingPending.id },
+            data: {
+              status: "completed",
+              problemId: problem.id,
+              assignedAt: matchingPending.assignedAt ?? now,
+              completedAt: now,
+            },
+          });
+        }
+      }
     }
   } else if (!asPrior) {
     const matchingPending = cycle.slots.find(
-      (s) => s.status === "pending" && s.patternId === problem.patternId
+      (s) => s.status === "pending" && !s.isFocused && s.patternId === problem.patternId
     );
     if (matchingPending) {
       await prisma.weeklyDeckSlot.update({
@@ -719,11 +944,7 @@ export async function completeProblem(
 
 async function computeStreak(userId: string): Promise<{ currentStreak: number; solvedToday: number }> {
   const solved = await prisma.userProblemProgress.findMany({
-    where: {
-      userId,
-      status: "solved",
-      solvedAt: { not: null },
-    },
+    where: { userId, status: "solved", solvedAt: { not: null } },
     select: { solvedAt: true },
   });
 
@@ -741,9 +962,7 @@ async function computeStreak(userId: string): Promise<{ currentStreak: number; s
   let streak = 0;
   const cursor = new Date();
   cursor.setHours(12, 0, 0, 0);
-  if (!daySet.has(toDateKey(cursor))) {
-    cursor.setDate(cursor.getDate() - 1);
-  }
+  if (!daySet.has(toDateKey(cursor))) cursor.setDate(cursor.getDate() - 1);
   while (daySet.has(toDateKey(cursor))) {
     streak++;
     cursor.setDate(cursor.getDate() - 1);
@@ -754,27 +973,66 @@ async function computeStreak(userId: string): Promise<{ currentStreak: number; s
 
 export async function getMaskedDeckState(userId: string) {
   const { cycle, settings, week } = await getOrCreateCurrentCycle(userId);
+  const activeSheet = settings.activeSheet || "all";
 
-  const [allProblems, progressMap, streakData, weeklySolvedCount] = await Promise.all([
-    prisma.problem.findMany({
-      select: { id: true, difficulty: true },
-    }),
-    getProgressMapForUser(userId),
-    computeStreak(userId),
-    prisma.userProblemProgress.count({
-      where: {
-        userId,
-        status: "solved",
-        solvedAt: { gte: week.startDate, lte: week.endDate },
-      },
-    }),
-  ]);
+  const [allProblems, allSheets, allPatterns, progressMap, streakData, weeklySolvedCount] =
+    await Promise.all([
+      prisma.problem.findMany({
+        select: {
+          id: true,
+          difficulty: true,
+          patternId: true,
+          sheets: { select: { sheet: { select: { slug: true } } } },
+        },
+      }),
+      prisma.sheet.findMany({ orderBy: { sortOrder: "asc" } }),
+      prisma.pattern.findMany({ orderBy: { sortOrder: "asc" } }),
+      getProgressMapForUser(userId),
+      computeStreak(userId),
+      prisma.userProblemProgress.count({
+        where: {
+          userId,
+          status: "solved",
+          solvedAt: { gte: week.startDate, lte: week.endDate },
+        },
+      }),
+    ]);
+
+  // Build per-sheet stats
+  const sheets = allSheets.map((s) => {
+    const inSheet = allProblems.filter((p) =>
+      p.sheets.some((ps) => ps.sheet.slug === s.slug)
+    );
+    let solved = 0;
+    let priorSolved = 0;
+    for (const p of inSheet) {
+      const st = progressMap.get(p.id)?.status ?? "unsolved";
+      if (st === "solved") solved++;
+      else if (st === "prior_solved") priorSolved++;
+    }
+    return {
+      slug: s.slug,
+      name: s.name,
+      description: s.description,
+      total: inSheet.length,
+      solved,
+      priorSolved,
+      unsolved: Math.max(0, inSheet.length - solved - priorSolved),
+    };
+  });
+
+  const activePool =
+    activeSheet === "all"
+      ? allProblems
+      : allProblems.filter((p) =>
+          p.sheets.some((ps) => ps.sheet.slug === activeSheet)
+        );
 
   let totalSolvedCount = 0;
   let priorSolvedCount = 0;
   const unsolvedByDifficulty = { Easy: 0, Medium: 0, Hard: 0 };
 
-  for (const prob of allProblems) {
+  for (const prob of activePool) {
     const st = progressMap.get(prob.id)?.status ?? "unsolved";
     if (st === "solved") totalSolvedCount++;
     else if (st === "prior_solved") priorSolvedCount++;
@@ -785,7 +1043,29 @@ export async function getMaskedDeckState(userId: string) {
     }
   }
 
-  const totalPoolCount = allProblems.length;
+  let catalogDoneCount = 0;
+  for (const prob of allProblems) {
+    const st = progressMap.get(prob.id)?.status ?? "unsolved";
+    if (st === "solved" || st === "prior_solved") catalogDoneCount++;
+  }
+
+  const patterns = allPatterns.map((pat) => {
+    const inPat = activePool.filter((p) => p.patternId === pat.id);
+    const solvedInSheet = inPat.filter((p) => {
+      const st = progressMap.get(p.id)?.status ?? "unsolved";
+      return st === "solved" || st === "prior_solved";
+    }).length;
+    return {
+      slug: pat.slug,
+      name: pat.name,
+      description: pat.description,
+      totalInSheet: inPat.length,
+      solvedInSheet,
+      unsolvedInSheet: Math.max(0, inPat.length - solvedInSheet),
+    };
+  });
+
+  const totalPoolCount = activePool.length;
   const unsolvedCount =
     unsolvedByDifficulty.Easy + unsolvedByDifficulty.Medium + unsolvedByDifficulty.Hard;
 
@@ -794,6 +1074,9 @@ export async function getMaskedDeckState(userId: string) {
     slotId: number;
     slotIndex: number;
     isBonus: boolean;
+    isFocused: boolean;
+    focusedPatternName: string | null;
+    focusedPatternSlug: string | null;
     assignedAt: string | null;
     problem: {
       id: number;
@@ -816,15 +1099,20 @@ export async function getMaskedDeckState(userId: string) {
         titleSlug: true,
         url: true,
         difficulty: true,
+        pattern: { select: { name: true, slug: true } },
       },
     });
     const st = prob ? progressMap.get(prob.id)?.status ?? "unsolved" : "solved";
 
     if (prob && st === "unsolved") {
+      // STRICT ANTI-LEAK: Only expose pattern name/slug if the user deliberately chose Focus Pattern mode!
       activeCard = {
         slotId: activeSlot.id,
         slotIndex: activeSlot.slotIndex,
         isBonus: activeSlot.isBonus,
+        isFocused: activeSlot.isFocused,
+        focusedPatternName: activeSlot.isFocused ? prob.pattern.name : null,
+        focusedPatternSlug: activeSlot.isFocused ? prob.pattern.slug : null,
         assignedAt: activeSlot.assignedAt?.toISOString() ?? null,
         problem: {
           id: prob.id,
@@ -839,10 +1127,12 @@ export async function getMaskedDeckState(userId: string) {
     }
   }
 
-  const regularSlots = cycle.slots.filter((s) => !s.isBonus);
+  const regularSlots = cycle.slots.filter((s) => !s.isBonus && !s.isFocused);
   const bonusSlots = cycle.slots.filter((s) => s.isBonus);
+  const focusedSlots = cycle.slots.filter((s) => s.isFocused);
   const completedRegular = regularSlots.filter((s) => s.status === "completed").length;
   const completedBonus = bonusSlots.filter((s) => s.status === "completed").length;
+  const completedFocused = focusedSlots.filter((s) => s.status === "completed").length;
 
   const completedProblemIds = cycle.slots
     .filter((s) => s.status === "completed" && s.problemId !== null)
@@ -850,16 +1140,17 @@ export async function getMaskedDeckState(userId: string) {
     .slice(0, 6)
     .map((s) => s.problemId as number);
 
+  const uniqueRecentIds = Array.from(new Set(completedProblemIds));
   const recentSolvedRows =
-    completedProblemIds.length > 0
+    uniqueRecentIds.length > 0
       ? await prisma.problem.findMany({
-          where: { id: { in: completedProblemIds } },
+          where: { id: { in: uniqueRecentIds } },
           include: { pattern: true },
         })
       : [];
 
   const recentMap = new Map(recentSolvedRows.map((p) => [p.id, p]));
-  const recentReveals = completedProblemIds
+  const recentReveals = uniqueRecentIds
     .map((id) => recentMap.get(id))
     .filter((p): p is NonNullable<typeof p> => Boolean(p))
     .map((p) => {
@@ -878,12 +1169,16 @@ export async function getMaskedDeckState(userId: string) {
       };
     });
 
-  const maskedSlots = cycle.slots.map((s) => ({
-    slotIndex: s.slotIndex,
-    status: s.status,
-    isBonus: s.isBonus,
-    completedAt: s.completedAt?.toISOString() ?? null,
-  }));
+  // Never include focused slots in the shuffled blind deck strip
+  const maskedSlots = cycle.slots
+    .filter((s) => !s.isFocused)
+    .map((s) => ({
+      slotIndex: s.slotIndex,
+      status: s.status,
+      isBonus: s.isBonus,
+      isFocused: false,
+      completedAt: s.completedAt?.toISOString() ?? null,
+    }));
 
   return {
     week: {
@@ -895,6 +1190,7 @@ export async function getMaskedDeckState(userId: string) {
       targetCount: regularSlots.length,
       completedCount: completedRegular,
       bonusCompletedCount: completedBonus,
+      focusedCompletedCount: completedFocused,
       remainingCount: Math.max(0, regularSlots.length - completedRegular),
       isTargetMet: completedRegular >= regularSlots.length && regularSlots.length > 0,
       isRevealed: Boolean(cycle.revealedAt),
@@ -902,11 +1198,16 @@ export async function getMaskedDeckState(userId: string) {
     slots: maskedSlots,
     activeCard,
     recentReveals,
+    sheets,
+    patterns,
     stats: {
+      activeSheet,
       totalPoolCount,
       totalSolvedCount,
       priorSolvedCount,
       unsolvedCount,
+      catalogTotalCount: allProblems.length,
+      catalogDoneCount,
       weeklySolvedCount,
       solvedToday: streakData.solvedToday,
       currentStreak: streakData.currentStreak,

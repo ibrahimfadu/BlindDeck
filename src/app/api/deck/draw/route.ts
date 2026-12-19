@@ -7,6 +7,7 @@ const bodySchema = z
   .object({
     bonus: z.boolean().optional(),
     difficulty: z.enum(["Easy", "Medium", "Hard"]).optional(),
+    patternSlug: z.string().trim().min(1).max(60).optional(),
   })
   .optional();
 
@@ -19,8 +20,14 @@ export async function POST(req: NextRequest) {
     const parsed = bodySchema.safeParse(raw);
     const forceBonus = parsed.success ? Boolean(parsed.data?.bonus) : false;
     const difficulty = parsed.success ? parsed.data?.difficulty : undefined;
+    const patternSlug = parsed.success ? parsed.data?.patternSlug : undefined;
 
-    const state = await drawNextProblem(auth.user.id, forceBonus, difficulty);
+    const state = await drawNextProblem(
+      auth.user.id,
+      forceBonus,
+      difficulty,
+      patternSlug
+    );
     return NextResponse.json(state);
   } catch (err) {
     console.error("POST /api/deck/draw failed:", err);

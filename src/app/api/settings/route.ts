@@ -12,6 +12,9 @@ export const dynamic = "force-dynamic";
 const settingsPatchSchema = z.object({
   leetcodeUsername: z.string().max(120).nullable().optional(),
   weeklyTarget: z.number().int().min(3).max(40).optional(),
+  activeSheet: z
+    .enum(["all", "neetcode-150", "striver-sde", "blind-75", "grind-75"])
+    .optional(),
   hideDifficulty: z.boolean().optional(),
   rolloverMode: z.enum(["rollover", "fresh"]).optional(),
   difficultyMix: z

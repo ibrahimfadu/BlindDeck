@@ -10,6 +10,7 @@ import {
   Search,
   Upload,
   RotateCcw,
+  Layers,
 } from "lucide-react";
 import { DifficultyBadge } from "@/components/DifficultyBadge";
 
@@ -21,6 +22,7 @@ interface PoolItem {
   url: string;
   difficulty: string;
   status: string;
+  sheetSlugs: string[];
   patternName: string | null;
   patternMasked: boolean;
 }
@@ -32,17 +34,40 @@ interface PoolCounts {
   priorSolved: number;
 }
 
+interface SheetCount {
+  slug: string;
+  name: string;
+  total: number;
+  done: number;
+}
+
+interface PatternOpt {
+  slug: string;
+  name: string;
+}
+
+const SHEET_BADGE: Record<string, string> = {
+  "neetcode-150": "NC150",
+  "striver-sde": "Striver",
+  "blind-75": "B75",
+  "grind-75": "G75",
+};
+
 export default function PoolPage() {
   const [items, setItems] = useState<PoolItem[]>([]);
   const [counts, setCounts] = useState<PoolCounts>({
-    total: 150,
-    unsolved: 150,
+    total: 0,
+    unsolved: 0,
     solved: 0,
     priorSolved: 0,
   });
+  const [sheets, setSheets] = useState<SheetCount[]>([]);
+  const [patterns, setPatterns] = useState<PatternOpt[]>([]);
   const [loading, setLoading] = useState(true);
   const [revealPatterns, setRevealPatterns] = useState(false);
   const [query, setQuery] = useState("");
+  const [sheetFilter, setSheetFilter] = useState("all");
+  const [patternFilter, setPatternFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [difficultyFilter, setDifficultyFilter] = useState("all");
 
@@ -56,6 +81,10 @@ export default function PoolPage() {
     const params = new URLSearchParams();
     params.set("revealPatterns", String(revealPatterns));
     if (query.trim()) params.set("q", query.trim());
+    params.set("sheet", sheetFilter);
+    if (revealPatterns && patternFilter !== "all") {
+      params.set("pattern", patternFilter);
+    }
     params.set("status", statusFilter);
     params.set("difficulty", difficultyFilter);
 
@@ -66,10 +95,12 @@ export default function PoolPage() {
       const data = await res.json();
       setItems(data.items ?? []);
       if (data.counts) setCounts(data.counts);
+      if (data.sheets) setSheets(data.sheets);
+      if (data.patterns) setPatterns(data.patterns);
     } finally {
       setLoading(false);
     }
-  }, [revealPatterns, query, statusFilter, difficultyFilter]);
+  }, [revealPatterns, query, sheetFilter, patternFilter, statusFilter, difficultyFilter]);
 
   useEffect(() => {
     const t = setTimeout(loadPool, 150);
@@ -98,7 +129,7 @@ export default function PoolPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
       setBulkResult(
-        `Matched ${data.matchedCount} NeetCode 150 problems — marked ${data.newlyMarkedCount} new as already solved (${data.alreadySolvedCount} were already done).`
+        `Matched ${data.matchedCount} problems — marked ${data.newlyMarkedCount} new as already solved (${data.alreadySolvedCount} were already done).`
       );
       setBulkInput("");
       await loadPool();
@@ -114,10 +145,10 @@ export default function PoolPage() {
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-ink">
-            NeetCode 150 Pool
+            Problem Sheets &amp; Pool
           </h1>
           <p className="mt-1 text-sm text-ink-muted">
-            Mark problems you solved before using BlindDeck so they never repeat. Patterns stay masked for unsolved problems unless you toggle them on.
+            Browse NeetCode 150, Striver SDE, Blind 75, and Grind 75 — solving a problem once updates every sheet it belongs to.
           </p>
         </div>
 
@@ -131,7 +162,12 @@ export default function PoolPage() {
           </button>
 
           <button
-            onClick={() => setRevealPatterns((v) => !v)}
+            onClick={() => {
+              setRevealPatterns((v) => {
+                if (v) setPatternFilter("all");
+                return !v;
+              });
+            }}
             className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
               revealPatterns
                 ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
@@ -153,6 +189,40 @@ export default function PoolPage() {
         </div>
       </div>
 
+      {/* Sheet Filter Pills */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+        <span className="mr-1 inline-flex shrink-0 items-center gap-1 text-[11px] font-medium uppercase tracking-wider text-ink-dim">
+          <Layers className="h-3.5 w-3.5 text-amber-400" />
+          Sheets
+        </span>
+        <button
+          onClick={() => setSheetFilter("all")}
+          className={`shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+            sheetFilter === "all"
+              ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+              : "border-line bg-surface text-ink-muted hover:text-ink"
+          }`}
+        >
+          All Sheets
+        </button>
+        {sheets.map((s) => (
+          <button
+            key={s.slug}
+            onClick={() => setSheetFilter(s.slug)}
+            className={`shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+              sheetFilter === s.slug
+                ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                : "border-line bg-surface text-ink-muted hover:text-ink"
+            }`}
+          >
+            <span>{s.name}</span>
+            <span className="ml-1.5 font-mono text-[10px] opacity-75">
+              {s.done}/{s.total}
+            </span>
+          </button>
+        ))}
+      </div>
+
       {/* Bulk import panel */}
       {showBulk && (
         <section className="rounded-2xl border border-line bg-surface p-5 space-y-3 animate-pop">
@@ -160,7 +230,7 @@ export default function PoolPage() {
             Bulk-mark previously solved problems
           </h2>
           <p className="text-xs text-ink-dim">
-            Paste LeetCode problem numbers (e.g. <code className="font-mono text-ink-muted">1, 20, 217, 242</code>), slugs, or full problem URLs separated by spaces, commas, or newlines. They&apos;ll be excluded from future weekly decks without skewing this week&apos;s count.
+            Paste LeetCode problem numbers (e.g. <code className="font-mono text-ink-muted">1, 20, 217, 242</code>), slugs, or full problem URLs separated by spaces, commas, or newlines.
           </p>
           <textarea
             value={bulkInput}
@@ -189,7 +259,7 @@ export default function PoolPage() {
       {/* Counts strip */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {[
-          { label: "Total Pool", val: counts.total, color: "text-ink" },
+          { label: "In View", val: counts.total, color: "text-ink" },
           { label: "Unsolved", val: counts.unsolved, color: "text-amber-300" },
           { label: "Solved Here", val: counts.solved, color: "text-emerald-400" },
           { label: "Prior Solved", val: counts.priorSolved, color: "text-sky-300" },
@@ -207,7 +277,7 @@ export default function PoolPage() {
 
       {/* Filters */}
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
-        <div className="relative sm:col-span-2">
+        <div className={`relative ${revealPatterns ? "sm:col-span-1" : "sm:col-span-2"}`}>
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-dim" />
           <input
             type="text"
@@ -215,12 +285,27 @@ export default function PoolPage() {
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
               revealPatterns
-                ? "Search by title, #, or pattern..."
-                : "Search by title or # (patterns masked)..."
+                ? "Search title, #, pattern..."
+                : "Search title or #..."
             }
             className="w-full rounded-xl border border-line bg-surface py-2 pl-9 pr-3 text-sm text-ink placeholder:text-ink-dim focus:border-amber-500/50 focus:outline-none"
           />
         </div>
+
+        {revealPatterns && (
+          <select
+            value={patternFilter}
+            onChange={(e) => setPatternFilter(e.target.value)}
+            className="rounded-xl border border-line bg-surface px-3 py-2 text-sm text-ink focus:border-amber-500/50 focus:outline-none"
+          >
+            <option value="all">All patterns</option>
+            {patterns.map((p) => (
+              <option key={p.slug} value={p.slug}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        )}
 
         <select
           value={statusFilter}
@@ -249,6 +334,8 @@ export default function PoolPage() {
       <section className="overflow-hidden rounded-2xl border border-line bg-surface">
         {loading ? (
           <div className="p-8 text-center text-sm text-ink-dim">Loading pool...</div>
+        ) : items.length === 0 ? (
+          <div className="p-8 text-center text-sm text-ink-dim">No matching problems.</div>
         ) : (
           <div className="divide-y divide-line">
             {items.map((item) => {
@@ -258,7 +345,7 @@ export default function PoolPage() {
                   key={item.id}
                   className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
                 >
-                  <div className="flex min-w-0 items-center gap-3">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <span className="w-10 shrink-0 font-mono text-xs text-ink-dim">
                       #{item.leetcodeId}
                     </span>
@@ -273,6 +360,16 @@ export default function PoolPage() {
                       <span className="truncate">{item.title}</span>
                       <ExternalLink className="h-3 w-3 shrink-0 opacity-50" />
                     </a>
+                    <div className="hidden items-center gap-1 md:flex">
+                      {item.sheetSlugs.map((slug) => (
+                        <span
+                          key={slug}
+                          className="rounded bg-canvas px-1.5 py-0.5 font-mono text-[9px] text-ink-dim ring-1 ring-line"
+                        >
+                          {SHEET_BADGE[slug] ?? slug}
+                        </span>
+                      ))}
+                    </div>
                   </div>
 
                   <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -292,7 +389,7 @@ export default function PoolPage() {
                     {isDone ? (
                       <button
                         onClick={() => setStatus(item.id, "unsolved")}
-                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300 transition hover:bg-rose-500/15 hover:text-rose-300 hover:border-rose-500/30"
+                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300 transition hover:border-rose-500/30 hover:bg-rose-500/15 hover:text-rose-300"
                         title="Click to reset back to unsolved"
                       >
                         <CheckCircle2 className="h-3 w-3" />

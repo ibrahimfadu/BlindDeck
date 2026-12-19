@@ -51,7 +51,7 @@ export async function GET() {
     const responseCycles = cycles.map((cycle) => {
       const isPast = isWeekPast(cycle.weekEnd);
       const isRevealed = isPast || Boolean(cycle.revealedAt);
-      const regularSlots = cycle.slots.filter((s) => !s.isBonus);
+      const regularSlots = cycle.slots.filter((s) => !s.isBonus && !s.isFocused);
       const bonusSlots = cycle.slots.filter((s) => s.isBonus);
       const completedRegular = regularSlots.filter((s) => s.status === "completed").length;
       const completedBonus = bonusSlots.filter((s) => s.status === "completed").length;
@@ -126,11 +126,13 @@ export async function GET() {
                 .map((s) => s.patternId)
             ).size
           : null,
-        maskedSlots: cycle.slots.map((s) => ({
-          slotIndex: s.slotIndex,
-          status: s.status,
-          isBonus: s.isBonus,
-        })),
+        maskedSlots: cycle.slots
+          .filter((s) => !s.isFocused)
+          .map((s) => ({
+            slotIndex: s.slotIndex,
+            status: s.status,
+            isBonus: s.isBonus,
+          })),
         completedProblems,
         patternCoverage,
       };
