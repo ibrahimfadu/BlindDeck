@@ -47,12 +47,10 @@ git push -u origin main
    - `SESSION_SECRET` = any random string (at least 16 chars; e.g. run `openssl rand -hex 32`)
 3. Click **Deploy**.
 
-### 4. Push the Database Tables (One-Time)
-From your laptop (with `DATABASE_URL` set in `.env` or passed inline):
-```bash
-DATABASE_URL="postgresql://..." npx prisma db push
-```
-*(The 18 patterns & 150 problems seed automatically the first time someone registers! You can also run `DATABASE_URL="postgresql://..." npx tsx prisma/seed.ts` manually if you want.)*
+### 4. Done — Tables & Problems Auto-Setup!
+Vercel automatically creates the PostgreSQL tables (`prisma db push`) and seeds all **18 patterns & 150 NeetCode problems** during deployment via `scripts/db-setup.mjs` (idempotent — safe on every redeploy, never wipes user progress).
+
+*(If you ever want to run it manually from your laptop: `DATABASE_URL="postgresql://..." node scripts/db-setup.mjs`.)*
 
 ### 5. Use on Mobile & Share With Friends
 - Open your Vercel URL on your phone:
