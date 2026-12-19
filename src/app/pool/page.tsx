@@ -1,0 +1,319 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import {
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  ExternalLink,
+  Lock,
+  Search,
+  Upload,
+  RotateCcw,
+} from "lucide-react";
+import { DifficultyBadge } from "@/components/DifficultyBadge";
+
+interface PoolItem {
+  id: number;
+  leetcodeId: number;
+  title: string;
+  titleSlug: string;
+  url: string;
+  difficulty: string;
+  status: string;
+  patternName: string | null;
+  patternMasked: boolean;
+}
+
+interface PoolCounts {
+  total: number;
+  unsolved: number;
+  solved: number;
+  priorSolved: number;
+}
+
+export default function PoolPage() {
+  const [items, setItems] = useState<PoolItem[]>([]);
+  const [counts, setCounts] = useState<PoolCounts>({
+    total: 150,
+    unsolved: 150,
+    solved: 0,
+    priorSolved: 0,
+  });
+  const [loading, setLoading] = useState(true);
+  const [revealPatterns, setRevealPatterns] = useState(false);
+  const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [difficultyFilter, setDifficultyFilter] = useState("all");
+
+  // Bulk prior-solved import
+  const [showBulk, setShowBulk] = useState(false);
+  const [bulkInput, setBulkInput] = useState("");
+  const [bulkResult, setBulkResult] = useState<string | null>(null);
+  const [bulkLoading, setBulkLoading] = useState(false);
+
+  const loadPool = useCallback(async () => {
+    const params = new URLSearchParams();
+    params.set("revealPatterns", String(revealPatterns));
+    if (query.trim()) params.set("q", query.trim());
+    params.set("status", statusFilter);
+    params.set("difficulty", difficultyFilter);
+
+    try {
+      const res = await fetch(`/api/problems?${params.toString()}`, {
+        cache: "no-store",
+      });
+      const data = await res.json();
+      setItems(data.items ?? []);
+      if (data.counts) setCounts(data.counts);
+    } finally {
+      setLoading(false);
+    }
+  }, [revealPatterns, query, statusFilter, difficultyFilter]);
+
+  useEffect(() => {
+    const t = setTimeout(loadPool, 150);
+    return () => clearTimeout(t);
+  }, [loadPool]);
+
+  const setStatus = async (id: number, status: "unsolved" | "prior_solved") => {
+    await fetch(`/api/problems/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status }),
+    });
+    await loadPool();
+  };
+
+  const handleBulkImport = async () => {
+    if (!bulkInput.trim()) return;
+    setBulkLoading(true);
+    setBulkResult(null);
+    try {
+      const res = await fetch("/api/problems/bulk", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ input: bulkInput }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      setBulkResult(
+        `Matched ${data.matchedCount} NeetCode 150 problems — marked ${data.newlyMarkedCount} new as already solved (${data.alreadySolvedCount} were already done).`
+      );
+      setBulkInput("");
+      await loadPool();
+    } catch (err) {
+      setBulkResult(err instanceof Error ? err.message : "Import failed.");
+    } finally {
+      setBulkLoading(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-ink">
+            NeetCode 150 Pool
+          </h1>
+          <p className="mt-1 text-sm text-ink-muted">
+            Mark problems you solved before using BlindDeck so they never repeat. Patterns stay masked for unsolved problems unless you toggle them on.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setShowBulk((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink transition hover:bg-elevated"
+          >
+            <Upload className="h-3.5 w-3.5 text-amber-400" />
+            <span>Bulk import prior</span>
+          </button>
+
+          <button
+            onClick={() => setRevealPatterns((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+              revealPatterns
+                ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                : "border-line bg-surface text-ink-muted hover:text-ink"
+            }`}
+          >
+            {revealPatterns ? (
+              <>
+                <Eye className="h-3.5 w-3.5" />
+                <span>Patterns visible</span>
+              </>
+            ) : (
+              <>
+                <EyeOff className="h-3.5 w-3.5" />
+                <span>Blind guard ON</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Bulk import panel */}
+      {showBulk && (
+        <section className="rounded-2xl border border-line bg-surface p-5 space-y-3 animate-pop">
+          <h2 className="text-sm font-semibold text-ink">
+            Bulk-mark previously solved problems
+          </h2>
+          <p className="text-xs text-ink-dim">
+            Paste LeetCode problem numbers (e.g. <code className="font-mono text-ink-muted">1, 20, 217, 242</code>), slugs, or full problem URLs separated by spaces, commas, or newlines. They&apos;ll be excluded from future weekly decks without skewing this week&apos;s count.
+          </p>
+          <textarea
+            value={bulkInput}
+            onChange={(e) => setBulkInput(e.target.value)}
+            rows={3}
+            placeholder="1, 20, 121, 217, https://leetcode.com/problems/two-sum/"
+            className="w-full rounded-xl border border-line bg-canvas px-3 py-2 font-mono text-xs text-ink placeholder:text-ink-dim focus:border-amber-500/50 focus:outline-none"
+          />
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {bulkResult ? (
+              <p className="text-xs text-emerald-300">{bulkResult}</p>
+            ) : (
+              <span />
+            )}
+            <button
+              onClick={handleBulkImport}
+              disabled={bulkLoading || !bulkInput.trim()}
+              className="rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-50"
+            >
+              {bulkLoading ? "Importing..." : "Mark as Already Solved"}
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* Counts strip */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {[
+          { label: "Total Pool", val: counts.total, color: "text-ink" },
+          { label: "Unsolved", val: counts.unsolved, color: "text-amber-300" },
+          { label: "Solved Here", val: counts.solved, color: "text-emerald-400" },
+          { label: "Prior Solved", val: counts.priorSolved, color: "text-sky-300" },
+        ].map((stat) => (
+          <div key={stat.label} className="rounded-xl border border-line bg-surface p-3">
+            <p className="text-[11px] uppercase tracking-wider text-ink-dim">
+              {stat.label}
+            </p>
+            <p className={`mt-1 font-mono text-xl font-semibold ${stat.color}`}>
+              {stat.val}
+            </p>
+          </div>
+        ))}
+      </div>
+
+      {/* Filters */}
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
+        <div className="relative sm:col-span-2">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-dim" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={
+              revealPatterns
+                ? "Search by title, #, or pattern..."
+                : "Search by title or # (patterns masked)..."
+            }
+            className="w-full rounded-xl border border-line bg-surface py-2 pl-9 pr-3 text-sm text-ink placeholder:text-ink-dim focus:border-amber-500/50 focus:outline-none"
+          />
+        </div>
+
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className="rounded-xl border border-line bg-surface px-3 py-2 text-sm text-ink focus:border-amber-500/50 focus:outline-none"
+        >
+          <option value="all">All status</option>
+          <option value="unsolved">Unsolved only</option>
+          <option value="solved">Solved here</option>
+          <option value="prior_solved">Prior solved</option>
+        </select>
+
+        <select
+          value={difficultyFilter}
+          onChange={(e) => setDifficultyFilter(e.target.value)}
+          className="rounded-xl border border-line bg-surface px-3 py-2 text-sm text-ink focus:border-amber-500/50 focus:outline-none"
+        >
+          <option value="all">All difficulties</option>
+          <option value="Easy">Easy</option>
+          <option value="Medium">Medium</option>
+          <option value="Hard">Hard</option>
+        </select>
+      </div>
+
+      {/* Table */}
+      <section className="overflow-hidden rounded-2xl border border-line bg-surface">
+        {loading ? (
+          <div className="p-8 text-center text-sm text-ink-dim">Loading pool...</div>
+        ) : (
+          <div className="divide-y divide-line">
+            {items.map((item) => {
+              const isDone = item.status === "solved" || item.status === "prior_solved";
+              return (
+                <div
+                  key={item.id}
+                  className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="w-10 shrink-0 font-mono text-xs text-ink-dim">
+                      #{item.leetcodeId}
+                    </span>
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`inline-flex min-w-0 items-center gap-1.5 text-sm font-medium hover:text-amber-300 ${
+                        isDone ? "text-ink-muted" : "text-ink"
+                      }`}
+                    >
+                      <span className="truncate">{item.title}</span>
+                      <ExternalLink className="h-3 w-3 shrink-0 opacity-50" />
+                    </a>
+                  </div>
+
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    {item.patternMasked ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-canvas px-2.5 py-0.5 text-[11px] text-ink-dim ring-1 ring-line">
+                        <Lock className="h-2.5 w-2.5" />
+                        Hidden
+                      </span>
+                    ) : (
+                      <span className="rounded-full bg-elevated px-2.5 py-0.5 text-[11px] text-ink-muted ring-1 ring-line">
+                        {item.patternName}
+                      </span>
+                    )}
+
+                    <DifficultyBadge difficulty={item.difficulty} />
+
+                    {isDone ? (
+                      <button
+                        onClick={() => setStatus(item.id, "unsolved")}
+                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300 transition hover:bg-rose-500/15 hover:text-rose-300 hover:border-rose-500/30"
+                        title="Click to reset back to unsolved"
+                      >
+                        <CheckCircle2 className="h-3 w-3" />
+                        <span>{item.status === "prior_solved" ? "Prior" : "Solved"}</span>
+                        <RotateCcw className="ml-0.5 h-2.5 w-2.5 opacity-60" />
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => setStatus(item.id, "prior_solved")}
+                        className="rounded-lg border border-line bg-canvas px-2.5 py-1 text-[11px] font-medium text-ink-muted transition hover:border-slate-600 hover:text-ink"
+                      >
+                        Mark prior
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

@@ -1,0 +1,133 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String                @id @default(cuid())
+  username     String                @unique
+  passwordHash String
+  createdAt    DateTime              @default(now())
+  updatedAt    DateTime              @updatedAt
+  settings     UserSettings?
+  progress     UserProblemProgress[]
+  cycles       WeeklyCycle[]
+  syncLogs     SyncLog[]
+}
+
+model UserSettings {
+  id               Int       @id @default(autoincrement())
+  userId           String    @unique
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  leetcodeUsername String?
+  weeklyTarget     Int       @default(18)
+  hideDifficulty   Boolean   @default(true)
+  rolloverMode     String    @default("rollover") // "rollover" | "fresh"
+  difficultyMix    String    @default("balanced") // "balanced" | "easy_focus" | "medium_focus" | "no_hard" | "easy_only" | "medium_only" | "hard_only"
+  autoSyncOnLoad   Boolean   @default(true)
+  lastSyncedAt     DateTime?
+  lcTotalSolved    Int?
+  lcEasySolved     Int?
+  lcMediumSolved   Int?
+  lcHardSolved     Int?
+  lcRanking        Int?
+  lcAvatarUrl      String?
+  lcRealName       String?
+  updatedAt        DateTime  @updatedAt
+}
+
+model Pattern {
+  id          Int              @id @default(autoincrement())
+  slug        String           @unique
+  name        String
+  description String
+  sortOrder   Int
+  problems    Problem[]
+  deckSlots   WeeklyDeckSlot[]
+}
+
+model Problem {
+  id            Int                   @id @default(autoincrement())
+  leetcodeId    Int                   @unique
+  title         String
+  titleSlug     String                @unique
+  difficulty    String                // "Easy" | "Medium" | "Hard"
+  patternId     Int
+  pattern       Pattern               @relation(fields: [patternId], references: [id])
+  url           String
+  isNeetCode150 Boolean               @default(true)
+  progress      UserProblemProgress[]
+  deckSlots     WeeklyDeckSlot[]
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+}
+
+model UserProblemProgress {
+  id           Int       @id @default(autoincrement())
+  userId       String
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  problemId    Int
+  problem      Problem   @relation(fields: [problemId], references: [id], onDelete: Cascade)
+  status       String    @default("unsolved") // "unsolved" | "solved" | "prior_solved" | "skipped"
+  solvedAt     DateTime?
+  solvedVia    String?   // "leetcode_sync" | "manual" | "prior_import"
+  notes        String?
+  timeSpentSec Int?
+  timesSkipped Int       @default(0)
+  lastShownAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@unique([userId, problemId])
+  @@index([userId, status])
+}
+
+model WeeklyCycle {
+  id          Int              @id @default(autoincrement())
+  userId      String
+  user        User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  weekStart   String           // YYYY-MM-DD (Monday)
+  weekEnd     String           // YYYY-MM-DD (Sunday)
+  targetCount Int
+  seedHash    String
+  revealedAt  DateTime?
+  slots       WeeklyDeckSlot[]
+  createdAt   DateTime         @default(now())
+
+  @@unique([userId, weekStart])
+}
+
+model WeeklyDeckSlot {
+  id          Int         @id @default(autoincrement())
+  cycleId     Int
+  cycle       WeeklyCycle @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+  slotIndex   Int
+  patternId   Int
+  pattern     Pattern     @relation(fields: [patternId], references: [id])
+  problemId   Int?
+  problem     Problem?    @relation(fields: [problemId], references: [id])
+  status      String      @default("pending") // "pending" | "active" | "completed" | "skipped"
+  isBonus     Boolean     @default(false)
+  assignedAt  DateTime?
+  completedAt DateTime?
+
+  @@unique([cycleId, slotIndex])
+}
+
+model SyncLog {
+  id               Int      @id @default(autoincrement())
+  userId           String
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  username         String
+  fetchedCount     Int
+  matchedCount     Int
+  newlySolvedCount Int
+  errorMessage     String?
+  syncedAt         DateTime @default(now())
+
+  @@index([userId, syncedAt])
+}

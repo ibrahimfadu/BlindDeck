@@ -1,0 +1,148 @@
+import crypto from "crypto";
+import { cookies } from "next/headers";
+import { NextResponse } from "next/server";
+import { prisma } from "./prisma";
+
+export const SESSION_COOKIE_NAME = "blinddeck_session";
+const SESSION_MAX_AGE_SEC = 60 * 60 * 24 * 30; // 30 days
+
+// Local dev fallback only — in production, set SESSION_SECRET in your host's environment variables.
+let devEphemeralSecret: string | null = null;
+function getSessionSecret(): string {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16) {
+    return process.env.SESSION_SECRET;
+  }
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "SESSION_SECRET environment variable must be set (at least 16 characters) in production."
+    );
+  }
+  if (!devEphemeralSecret) {
+    devEphemeralSecret = crypto.randomBytes(32).toString("hex");
+  }
+  return devEphemeralSecret;
+}
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `${salt}:${derived}`;
+}
+
+export function verifyPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(":");
+  if (parts.length !== 2) return false;
+  const [salt, keyHex] = parts;
+  if (!salt || !keyHex) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const stored = Buffer.from(keyHex, "hex");
+  if (derived.length !== stored.length) return false;
+  return crypto.timingSafeEqual(derived, stored);
+}
+
+interface SessionPayload {
+  uid: string;
+  exp: number;
+}
+
+function signToken(payload: SessionPayload): string {
+  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", getSessionSecret())
+    .update(encoded)
+    .digest("base64url");
+  return `${encoded}.${sig}`;
+}
+
+function verifyToken(token: string): SessionPayload | null {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 2) return null;
+    const [encoded, sig] = parts;
+    if (!encoded || !sig) return null;
+
+    const expectedSig = crypto
+      .createHmac("sha256", getSessionSecret())
+      .update(encoded)
+      .digest();
+    const providedSig = Buffer.from(sig, "base64url");
+    if (expectedSig.length !== providedSig.length) return null;
+    if (!crypto.timingSafeEqual(expectedSig, providedSig)) return null;
+
+    const payload = JSON.parse(
+      Buffer.from(encoded, "base64url").toString("utf8")
+    ) as SessionPayload;
+
+    if (!payload.uid || typeof payload.exp !== "number") return null;
+    if (Date.now() > payload.exp) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+export function attachSessionCookie(res: NextResponse, userId: string): void {
+  const token = signToken({
+    uid: userId,
+    exp: Date.now() + SESSION_MAX_AGE_SEC * 1000,
+  });
+
+  res.cookies.set(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: SESSION_MAX_AGE_SEC,
+  });
+}
+
+export function clearSessionCookie(res: NextResponse): void {
+  res.cookies.set(SESSION_COOKIE_NAME, "", {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: 0,
+  });
+}
+
+export interface SessionUser {
+  id: string;
+  username: string;
+}
+
+export async function getSessionUser(): Promise<SessionUser | null> {
+  const cookieStore = await cookies();
+  const raw = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  if (!raw) return null;
+
+  const payload = verifyToken(raw);
+  if (!payload) return null;
+
+  const user = await prisma.user.findUnique({
+    where: { id: payload.uid },
+    select: { id: true, username: true },
+  });
+
+  return user ?? null;
+}
+
+export async function requireApiUser(): Promise<
+  { user: SessionUser; errorResponse: null } | { user: null; errorResponse: NextResponse }
+> {
+  const user = await getSessionUser();
+  if (!user) {
+    return {
+      user: null,
+      errorResponse: NextResponse.json(
+        { error: "Please sign in to continue." },
+        { status: 401 }
+      ),
+    };
+  }
+  return { user, errorResponse: null };
+}
+
+export function normalizeAppUsername(raw: string): string {
+  return raw.trim().toLowerCase();
+}
