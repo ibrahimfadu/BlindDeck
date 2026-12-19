@@ -185,13 +185,32 @@ export function ProgressiveHintsPanel({
           <ul className="list-disc space-y-1 pl-4 text-amber-100/80">
             <li>
               <code className="font-mono">GROQ_API_KEY</code> — free at{" "}
-              <span className="font-mono">console.groq.com</span> *(fastest, Llama 3.3 70B)*
+              <a
+                href="https://console.groq.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-mono underline hover:text-amber-200"
+              >
+                console.groq.com
+              </a>{" "}
+              <em>(fastest, Llama 3.3 70B)</em>
             </li>
             <li>
               <code className="font-mono">GEMINI_API_KEY</code> — free at{" "}
-              <span className="font-mono">aistudio.google.com</span> *(Gemini 2.0 Flash)*
+              <a
+                href="https://aistudio.google.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-mono underline hover:text-amber-200"
+              >
+                aistudio.google.com
+              </a>{" "}
+              <em>(Gemini 2.5 / 2.0 Flash)</em>
             </li>
           </ul>
+          <p className="text-[11px] text-amber-200/70">
+            Tip: Make sure the variable is enabled for <strong>Production</strong> in Vercel and click <strong>Redeploy</strong> after saving (env vars don&apos;t apply to old deployments).
+          </p>
         </div>
       )}
 

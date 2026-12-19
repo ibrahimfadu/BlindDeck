@@ -34,16 +34,40 @@ export const HINT_LEVEL_META: Record<1 | 2 | 3 | 4, { label: string; description
   },
 };
 
+function cleanEnvKey(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().replace(/^["']|["']$/g, "").trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 export function getConfiguredProvider(): HintProvider | null {
-  if (process.env.GROQ_API_KEY?.trim()) return "groq";
-  if (process.env.GEMINI_API_KEY?.trim()) return "gemini";
-  if (process.env.OPENAI_API_KEY?.trim()) return "openai";
+  if (cleanEnvKey(process.env.GROQ_API_KEY)) return "groq";
+  if (cleanEnvKey(process.env.GEMINI_API_KEY)) return "gemini";
+  if (cleanEnvKey(process.env.OPENAI_API_KEY)) return "openai";
   return null;
 }
 
 // In-memory hint cache (survives across warm requests, zero repeated API cost)
 const hintCache = new Map<string, { hint: string; provider: HintProvider; at: number }>();
 const HINT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+async function extractProviderError(res: Response, providerLabel: string): Promise<string> {
+  try {
+    const body = (await res.json()) as {
+      error?: { message?: string } | string;
+      message?: string;
+    };
+    const rawMsg =
+      typeof body?.error === "string"
+        ? body.error
+        : body?.error?.message ?? body?.message ?? "";
+    const clean = rawMsg.replace(/AIza[0-9A-Za-z_-]+|gsk_[0-9A-Za-z_-]+|sk-[0-9A-Za-z_-]+/g, "[redacted]").slice(0, 180);
+    if (clean) return `${providerLabel} (HTTP ${res.status}): ${clean}`;
+  } catch {
+    // fall through
+  }
+  return `${providerLabel} error (HTTP ${res.status}).`;
+}
 
 function buildPrompts(req: HintRequest): { system: string; user: string } {
   const levelRules: Record<1 | 2 | 3 | 4, string> = {
@@ -98,72 +122,107 @@ function buildPrompts(req: HintRequest): { system: string; user: string } {
 }
 
 async function callGroq(system: string, user: string): Promise<string> {
-  const apiKey = process.env.GROQ_API_KEY!.trim();
-  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model: process.env.GROQ_MODEL?.trim() || "llama-3.3-70b-versatile",
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: user },
-      ],
-      temperature: 0.4,
-      max_tokens: 550,
-    }),
-    signal: AbortSignal.timeout(15_000),
-    cache: "no-store",
-  });
+  const apiKey = cleanEnvKey(process.env.GROQ_API_KEY)!;
+  const models = Array.from(
+    new Set([
+      process.env.GROQ_MODEL?.trim() || "llama-3.3-70b-versatile",
+      "llama-3.1-8b-instant",
+    ])
+  );
 
-  if (!res.ok) {
-    throw new Error(`Groq API error (HTTP ${res.status}).`);
+  let lastErr = "Groq request failed.";
+  for (const model of models) {
+    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: user },
+        ],
+        temperature: 0.4,
+        max_tokens: 550,
+      }),
+      signal: AbortSignal.timeout(15_000),
+      cache: "no-store",
+    });
+
+    if (res.ok) {
+      const data = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const text = data.choices?.[0]?.message?.content?.trim();
+      if (text) return text;
+      lastErr = "Empty hint returned by Groq.";
+      continue;
+    }
+
+    lastErr = await extractProviderError(res, `Groq (${model})`);
+    // Only retry another model on model-not-found / bad-request / rate-limit
+    if (res.status !== 404 && res.status !== 400 && res.status !== 429 && res.status < 500) {
+      throw new Error(lastErr);
+    }
   }
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const text = data.choices?.[0]?.message?.content?.trim();
-  if (!text) throw new Error("Empty hint returned by Groq.");
-  return text;
+
+  throw new Error(lastErr);
 }
 
 async function callGemini(system: string, user: string): Promise<string> {
-  const apiKey = process.env.GEMINI_API_KEY!.trim();
-  const model = process.env.GEMINI_MODEL?.trim() || "gemini-2.0-flash";
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    model
-  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const apiKey = cleanEnvKey(process.env.GEMINI_API_KEY)!;
+  const models = Array.from(
+    new Set([
+      process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash",
+      "gemini-2.0-flash",
+      "gemini-1.5-flash",
+    ])
+  );
 
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: system }] },
-      contents: [{ role: "user", parts: [{ text: user }] }],
-      generationConfig: {
-        temperature: 0.4,
-        maxOutputTokens: 550,
-      },
-    }),
-    signal: AbortSignal.timeout(15_000),
-    cache: "no-store",
-  });
+  let lastErr = "Gemini request failed.";
+  for (const model of models) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model
+    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-  if (!res.ok) {
-    throw new Error(`Gemini API error (HTTP ${res.status}).`);
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: [{ role: "user", parts: [{ text: user }] }],
+        generationConfig: {
+          temperature: 0.4,
+          maxOutputTokens: 550,
+        },
+      }),
+      signal: AbortSignal.timeout(15_000),
+      cache: "no-store",
+    });
+
+    if (res.ok) {
+      const data = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      if (text) return text;
+      lastErr = "Empty hint returned by Gemini.";
+      continue;
+    }
+
+    lastErr = await extractProviderError(res, `Gemini (${model})`);
+    if (res.status !== 404 && res.status !== 400 && res.status !== 429 && res.status < 500) {
+      throw new Error(lastErr);
+    }
   }
-  const data = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  };
-  const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-  if (!text) throw new Error("Empty hint returned by Gemini.");
-  return text;
+
+  throw new Error(lastErr);
 }
 
 async function callOpenAI(system: string, user: string): Promise<string> {
-  const apiKey = process.env.OPENAI_API_KEY!.trim();
+  const apiKey = cleanEnvKey(process.env.OPENAI_API_KEY)!;
   const res = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
     headers: {
@@ -184,7 +243,7 @@ async function callOpenAI(system: string, user: string): Promise<string> {
   });
 
   if (!res.ok) {
-    throw new Error(`OpenAI API error (HTTP ${res.status}).`);
+    throw new Error(await extractProviderError(res, "OpenAI"));
   }
   const data = (await res.json()) as {
     choices?: Array<{ message?: { content?: string } }>;
