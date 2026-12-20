@@ -13,6 +13,12 @@ export async function POST(req: NextRequest) {
   try {
     const auth = await requireApiUser();
     if (auth.errorResponse) return auth.errorResponse;
+    if (auth.user.isDemo) {
+      return NextResponse.json(
+        { error: "Bulk import requires a free account." },
+        { status: 403 }
+      );
+    }
     await ensureCatalogSeeded();
     const userId = auth.user.id;
 

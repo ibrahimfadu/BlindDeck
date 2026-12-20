@@ -3,10 +3,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireApiUser } from "@/lib/auth";
+import { getCachedCatalog } from "@/lib/catalog";
 import { getOrCreateSettings } from "@/lib/deck";
 import { normalizeUsername } from "@/lib/leetcode";
 import { getWeekRange } from "@/lib/dates";
 import { parseJsonBody } from "@/lib/apiJson";
+import { attachDemoStateCookie, readDemoState } from "@/lib/demo";
 
 export const dynamic = "force-dynamic";
 
@@ -38,6 +40,31 @@ export async function GET() {
     const auth = await requireApiUser();
     if (auth.errorResponse) return auth.errorResponse;
     const userId = auth.user.id;
+
+    if (auth.user.isDemo) {
+      const catalog = await getCachedCatalog();
+      const demo = await readDemoState(catalog);
+      return NextResponse.json({
+        settings: {
+          leetcodeUsername: null,
+          weeklyTarget: demo.target,
+          activeSheet: demo.sheet,
+          hideDifficulty: demo.hideDiff,
+          rolloverMode: "rollover",
+          difficultyMix: demo.mix,
+          autoSyncOnLoad: false,
+          lastSyncedAt: null,
+          lcTotalSolved: null,
+          lcEasySolved: null,
+          lcMediumSolved: null,
+          lcHardSolved: null,
+          lcRanking: null,
+          lcRealName: null,
+        },
+        recentLogs: [],
+        user: auth.user,
+      });
+    }
 
     const settings = await getOrCreateSettings(userId);
     const recentLogs = await prisma.syncLog.findMany({
@@ -76,6 +103,35 @@ export async function PATCH(req: NextRequest) {
     }
 
     const { adjustCurrentWeek, leetcodeUsername, ...rest } = parsed.data;
+
+    if (auth.user.isDemo) {
+      const catalog = await getCachedCatalog();
+      const demo = await readDemoState(catalog);
+      if (parsed.data.activeSheet) demo.sheet = parsed.data.activeSheet;
+      if (parsed.data.hideDifficulty !== undefined) demo.hideDiff = parsed.data.hideDifficulty;
+      if (parsed.data.weeklyTarget !== undefined) demo.target = parsed.data.weeklyTarget;
+      if (parsed.data.difficultyMix) demo.mix = parsed.data.difficultyMix;
+      const res = NextResponse.json({
+        settings: {
+          leetcodeUsername: null,
+          weeklyTarget: demo.target,
+          activeSheet: demo.sheet,
+          hideDifficulty: demo.hideDiff,
+          rolloverMode: parsed.data.rolloverMode ?? "rollover",
+          difficultyMix: demo.mix,
+          autoSyncOnLoad: false,
+          lastSyncedAt: null,
+          lcTotalSolved: null,
+          lcEasySolved: null,
+          lcMediumSolved: null,
+          lcHardSolved: null,
+          lcRanking: null,
+          lcRealName: null,
+        },
+      });
+      attachDemoStateCookie(res, demo);
+      return res;
+    }
     const normalizedUser =
       leetcodeUsername === null
         ? null

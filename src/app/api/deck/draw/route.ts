@@ -1,7 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireApiUser } from "@/lib/auth";
+import { getCachedCatalog } from "@/lib/catalog";
 import { drawNextProblem } from "@/lib/deck";
+import {
+  attachDemoStateCookie,
+  buildDemoDeckState,
+  pickDemoProblem,
+  readDemoState,
+} from "@/lib/demo";
 
 const bodySchema = z
   .object({
@@ -21,6 +28,25 @@ export async function POST(req: NextRequest) {
     const forceBonus = parsed.success ? Boolean(parsed.data?.bonus) : false;
     const difficulty = parsed.success ? parsed.data?.difficulty : undefined;
     const patternSlug = parsed.success ? parsed.data?.patternSlug : undefined;
+
+    if (auth.user.isDemo) {
+      const catalog = await getCachedCatalog();
+      const demo = await readDemoState(catalog);
+      const { problem, notice } = pickDemoProblem(catalog, demo, {
+        difficulty,
+        patternSlug,
+      });
+      if (problem) {
+        demo.activeId = problem.leetcodeId;
+        demo.activeFocused = Boolean(patternSlug);
+      }
+      const res = NextResponse.json({
+        ...buildDemoDeckState(catalog, demo),
+        notice,
+      });
+      attachDemoStateCookie(res, demo);
+      return res;
+    }
 
     const state = await drawNextProblem(
       auth.user.id,

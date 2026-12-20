@@ -8,6 +8,12 @@ export async function GET() {
   try {
     const auth = await requireApiUser();
     if (auth.errorResponse) return auth.errorResponse;
+    if (auth.user.isDemo) {
+      return NextResponse.json(
+        { error: "Create a free account to export your progress." },
+        { status: 403 }
+      );
+    }
     const userId = auth.user.id;
 
     const [settings, progressRows, cycles] = await Promise.all([

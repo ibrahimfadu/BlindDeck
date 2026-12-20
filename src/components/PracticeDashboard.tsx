@@ -33,7 +33,13 @@ import { formatDuration, formatRelativeTime } from "@/lib/dates";
 import { invalidateCached } from "@/lib/clientCache";
 import { readJsonSafe, redirectIfUnauthorized } from "@/lib/safeFetch";
 
-export function PracticeDashboard({ initialState }: { initialState: DeckState }) {
+export function PracticeDashboard({
+  initialState,
+  isDemo = false,
+}: {
+  initialState: DeckState;
+  isDemo?: boolean;
+}) {
   const [deck, setDeck] = useState<DeckState>(initialState);
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
   const [syncMessage, setSyncMessage] = useState<{
@@ -344,8 +350,8 @@ export function PracticeDashboard({ initialState }: { initialState: DeckState })
 
   return (
     <div className="space-y-6">
-      {/* Slim onboarding banner when LeetCode username isn't set yet */}
-      {!stats.leetcodeUsername && !bannerDismissed && (
+      {/* Slim onboarding banner when LeetCode username isn't set yet (hidden in Demo Mode) */}
+      {!isDemo && !stats.leetcodeUsername && !bannerDismissed && (
         <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/25 bg-amber-500/[0.06] px-4 py-3 text-sm">
           <div className="flex items-center gap-2.5 text-amber-200/90">
             <RefreshCw className="h-4 w-4 shrink-0 text-amber-400" />

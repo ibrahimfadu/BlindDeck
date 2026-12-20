@@ -2,7 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireApiUser } from "@/lib/auth";
+import { getCachedCatalog } from "@/lib/catalog";
 import { parseJsonBody } from "@/lib/apiJson";
+import { attachDemoStateCookie, readDemoState } from "@/lib/demo";
 
 const patchSchema = z.object({
   status: z.enum(["unsolved", "solved", "prior_solved"]).optional(),
@@ -30,6 +32,47 @@ export async function PATCH(
     const parsed = patchSchema.safeParse(body.data);
     if (!parsed.success) {
       return NextResponse.json({ error: "Invalid update payload." }, { status: 400 });
+    }
+
+    if (auth.user.isDemo) {
+      const catalog = await getCachedCatalog();
+      const prob = catalog.problemById.get(problemId);
+      if (!prob) {
+        return NextResponse.json({ error: "Problem not found." }, { status: 404 });
+      }
+      const demo = await readDemoState(catalog);
+      if (parsed.data.notes !== undefined) {
+        demo.notes[String(prob.leetcodeId)] = parsed.data.notes.slice(0, 120);
+      }
+      if (parsed.data.status === "unsolved") {
+        demo.solvedIds = demo.solvedIds.filter((id) => id !== prob.leetcodeId);
+        demo.priorIds = demo.priorIds.filter((id) => id !== prob.leetcodeId);
+      } else if (parsed.data.status === "prior_solved") {
+        demo.solvedIds = demo.solvedIds.filter((id) => id !== prob.leetcodeId);
+        if (!demo.priorIds.includes(prob.leetcodeId)) demo.priorIds.push(prob.leetcodeId);
+      } else if (parsed.data.status === "solved") {
+        demo.priorIds = demo.priorIds.filter((id) => id !== prob.leetcodeId);
+        if (!demo.solvedIds.includes(prob.leetcodeId)) demo.solvedIds.push(prob.leetcodeId);
+      }
+      const res = NextResponse.json({
+        id: prob.id,
+        leetcodeId: prob.leetcodeId,
+        title: prob.title,
+        status:
+          parsed.data.status ??
+          (demo.solvedIds.includes(prob.leetcodeId)
+            ? "solved"
+            : demo.priorIds.includes(prob.leetcodeId)
+            ? "prior_solved"
+            : "unsolved"),
+        notes: demo.notes[String(prob.leetcodeId)] ?? "",
+        timeSpentSec: null,
+        solvedAt: null,
+        solvedVia: "manual",
+        patternName: prob.patternName,
+      });
+      attachDemoStateCookie(res, demo);
+      return res;
     }
 
     const problem = await prisma.problem.findUnique({

@@ -3,7 +3,8 @@ import { prisma } from "@/lib/prisma";
 import { requireApiUser } from "@/lib/auth";
 import { getCachedCatalog } from "@/lib/catalog";
 import { getOrCreateCurrentCycle } from "@/lib/deck";
-import { formatWeekLabel, isWeekPast } from "@/lib/dates";
+import { formatWeekLabel, getWeekRange, isWeekPast } from "@/lib/dates";
+import { readDemoState } from "@/lib/demo";
 
 export const dynamic = "force-dynamic";
 
@@ -12,6 +13,72 @@ export async function GET() {
     const auth = await requireApiUser();
     if (auth.errorResponse) return auth.errorResponse;
     const userId = auth.user.id;
+
+    if (auth.user.isDemo) {
+      const catalog = await getCachedCatalog();
+      const demo = await readDemoState(catalog);
+      const week = getWeekRange();
+      const doneSet = new Set(demo.doneSlots);
+      const solvedSet = new Set(demo.solvedIds);
+      const priorSet = new Set(demo.priorIds);
+
+      const completedProblems = [...demo.solvedIds]
+        .reverse()
+        .map((lcId) => catalog.problems.find((p) => p.leetcodeId === lcId))
+        .filter((p): p is NonNullable<typeof p> => Boolean(p))
+        .map((pr) => ({
+          id: pr.id,
+          leetcodeId: pr.leetcodeId,
+          title: pr.title,
+          difficulty: pr.difficulty,
+          url: pr.url,
+          patternName: pr.patternName,
+          solvedVia: "manual",
+          completedAt: new Date().toISOString(),
+          isBonus: false,
+        }));
+
+      return NextResponse.json({
+        cycles: [
+          {
+            id: 0,
+            weekStart: week.weekStart,
+            weekEnd: week.weekEnd,
+            label: `${formatWeekLabel(week.weekStart, week.weekEnd)} (Demo)`,
+            isPast: false,
+            isRevealed: false,
+            manuallyRevealed: false,
+            targetCount: demo.slotOrder.length,
+            completedCount: demo.doneSlots.length,
+            bonusCompletedCount: 0,
+            totalPatternsInPool: catalog.patterns.length,
+            coveredPatternsCount: null,
+            maskedSlots: demo.slotOrder.map((patId, idx) => ({
+              slotIndex: idx,
+              status: doneSet.has(patId) ? "completed" : "pending",
+              isBonus: false,
+            })),
+            completedProblems,
+            patternCoverage: catalog.patterns.map((p) => {
+              const patProbs = catalog.problems.filter((pr) => pr.patternId === p.id);
+              return {
+                id: p.id,
+                slug: p.slug,
+                name: p.name,
+                planned: 1,
+                completed: doneSet.has(p.id) ? 1 : 0,
+                totalSolvedEver: patProbs.filter(
+                  (pr) => solvedSet.has(pr.leetcodeId) || priorSet.has(pr.leetcodeId)
+                ).length,
+                totalInPattern: patProbs.length,
+                problems: [],
+              };
+            }),
+          },
+        ],
+        totalPatterns: catalog.patterns.length,
+      });
+    }
 
     // Fetch catalog + cycles + progress in parallel (cuts round-trips dramatically)
     const [catalog, , cycles, progressRows] = await Promise.all([

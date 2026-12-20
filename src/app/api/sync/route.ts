@@ -17,6 +17,9 @@ const syncSchema = z
 export async function GET() {
   const auth = await requireApiUser();
   if (auth.errorResponse) return auth.errorResponse;
+  if (auth.user.isDemo) {
+    return NextResponse.json({ logs: [] });
+  }
 
   const logs = await prisma.syncLog.findMany({
     where: { userId: auth.user.id },
@@ -30,6 +33,13 @@ export async function POST(req: NextRequest) {
   try {
     const auth = await requireApiUser();
     if (auth.errorResponse) return auth.errorResponse;
+
+    if (auth.user.isDemo) {
+      return NextResponse.json(
+        { error: "LeetCode sync requires a free account. In Demo Mode, try Mark Solved to reveal the pattern!" },
+        { status: 403 }
+      );
+    }
 
     const rl = checkRateLimit(`sync:${auth.user.id}`, 1, 8_000);
     if (!rl.allowed) {

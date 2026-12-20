@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireApiUser } from "@/lib/auth";
 import { getCachedCatalog } from "@/lib/catalog";
+import { readDemoState } from "@/lib/demo";
 
 export const dynamic = "force-dynamic";
 
@@ -19,16 +20,32 @@ export async function GET(req: NextRequest) {
     const patternFilter = searchParams.get("pattern") ?? "all";
 
     // Only 1 Postgres query for user progress — catalog is cached in memory!
-    const [catalog, progressRows] = await Promise.all([
+    const [catalog, progressRows, demoState] = await Promise.all([
       getCachedCatalog(),
-      prisma.userProblemProgress.findMany({
-        where: { userId: auth.user.id },
-      }),
+      auth.user.isDemo
+        ? Promise.resolve([])
+        : prisma.userProblemProgress.findMany({ where: { userId: auth.user.id } }),
+      auth.user.isDemo ? readDemoState(await getCachedCatalog()) : Promise.resolve(null),
     ]);
 
     const progMap = new Map(progressRows.map((p) => [p.problemId, p]));
+    const demoSolvedSet = new Set(demoState?.solvedIds ?? []);
+    const demoPriorSet = new Set(demoState?.priorIds ?? []);
 
     const enriched = catalog.problems.map((p) => {
+      if (auth.user.isDemo) {
+        const status = demoSolvedSet.has(p.leetcodeId)
+          ? "solved"
+          : demoPriorSet.has(p.leetcodeId)
+          ? "prior_solved"
+          : "unsolved";
+        return {
+          ...p,
+          status,
+          solvedAt: status === "solved" ? new Date() : null,
+          solvedVia: status === "prior_solved" ? "prior_import" : status === "solved" ? "manual" : null,
+        };
+      }
       const prog = progMap.get(p.id);
       return {
         ...p,

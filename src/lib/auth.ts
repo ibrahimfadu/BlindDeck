@@ -56,6 +56,7 @@ interface SessionPayload {
   uid: string;
   usr?: string;
   adm?: boolean;
+  demo?: boolean;
   exp: number;
 }
 
@@ -117,6 +118,25 @@ export function attachSessionCookie(
   });
 }
 
+export function attachDemoSessionCookie(res: NextResponse): void {
+  const token = signToken({
+    uid: "demo",
+    usr: "demo",
+    adm: false,
+    demo: true,
+    exp: Date.now() + 60 * 60 * 24 * 1000, // 24 hours
+  });
+
+  res.cookies.set(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    // Session cookie (no maxAge) or short 1-day lifetime so demo feels clearly temporary
+    maxAge: 60 * 60 * 24,
+  });
+}
+
 export function clearSessionCookie(res: NextResponse): void {
   res.cookies.set(SESSION_COOKIE_NAME, "", {
     httpOnly: true,
@@ -131,6 +151,7 @@ export interface SessionUser {
   id: string;
   username: string;
   isAdmin?: boolean;
+  isDemo?: boolean;
 }
 
 /**
@@ -145,11 +166,21 @@ export async function getSessionUser(): Promise<SessionUser | null> {
   const payload = verifyToken(raw);
   if (!payload) return null;
 
+  if (payload.demo) {
+    return {
+      id: "demo",
+      username: "demo",
+      isAdmin: false,
+      isDemo: true,
+    };
+  }
+
   if (payload.usr) {
     return {
       id: payload.uid,
       username: payload.usr,
       isAdmin: Boolean(payload.adm),
+      isDemo: false,
     };
   }
 
@@ -190,7 +221,7 @@ export async function isAdminUser(user: SessionUser | null): Promise<{
   allowed: boolean;
   source: "env" | "first_user";
 }> {
-  if (!user) return { allowed: false, source: "first_user" };
+  if (!user || user.isDemo) return { allowed: false, source: "first_user" };
 
   const configured = (process.env.ADMIN_USERNAME ?? "")
     .split(",")

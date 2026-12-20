@@ -44,6 +44,16 @@ export async function POST(req: NextRequest) {
     const auth = await requireApiUser();
     if (auth.errorResponse) return auth.errorResponse;
 
+    if (auth.user.isDemo) {
+      return NextResponse.json(
+        {
+          error:
+            "AI Progressive Hints require a free account — create one in 5 seconds to unlock step-by-step hints!",
+        },
+        { status: 403 }
+      );
+    }
+
     const rl = checkRateLimit(`hints:${auth.user.id}`, 20, 60_000);
     if (!rl.allowed) {
       return NextResponse.json(

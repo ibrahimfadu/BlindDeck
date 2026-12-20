@@ -13,6 +13,12 @@ export async function POST(req: NextRequest) {
   try {
     const auth = await requireApiUser();
     if (auth.errorResponse) return auth.errorResponse;
+    if (auth.user.isDemo) {
+      return NextResponse.json(
+        { error: "Create a free account to unlock full weekly pattern breakdowns." },
+        { status: 403 }
+      );
+    }
 
     const body = await parseJsonBody(req);
     if (!body.ok) return body.response;
