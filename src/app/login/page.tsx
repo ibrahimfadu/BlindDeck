@@ -268,7 +268,7 @@ export default function LoginPage() {
 
               <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.07] px-3.5 py-2.5 text-xs leading-relaxed text-amber-200/90">
                 <strong>Heads up:</strong> Your demo progress is temporary and{" "}
-                <strong>will not be saved permanently</strong>. It stays only in your browser session for up to 24 hours. LeetCode sync and AI Hints require a free account.
+                <strong>will not be saved permanently</strong>. It stays only in your browser session for up to 24 hours. LeetCode sync requires a free account.
               </div>
             </div>
 
